@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "final": {
+      "type": "string",
+      "default": "elevenlabs/scribe-v2",
+      "description": "The speech model of OpenRouter that writes the final text when the operator releases the space bar."
+    },
+    "live": {
+      "type": "string",
+      "default": "microsoft/mai-transcribe-2.5",
+      "description": "The speech model of OpenRouter that writes a draft while the operator speaks, or an empty text for no draft."
+    },
+    "english": {
+      "type": "string",
+      "default": "google/gemini-3.5-flash-lite",
+      "description": "The language model of OpenRouter that writes the text in English, or an empty text to keep the text as spoken."
+    }
+  }
+}
