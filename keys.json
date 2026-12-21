@@ -10,10 +10,15 @@
       "default": "microsoft/mai-transcribe-2.5",
       "description": "The speech model of OpenRouter that writes a draft while the operator speaks, or an empty text for no draft."
     },
-    "english": {
+    "language": {
+      "type": "string",
+      "default": "English",
+      "description": "The language of the text, as English or Spanish, or an empty text to keep the text as spoken."
+    },
+    "translator": {
       "type": "string",
       "default": "google/gemini-3.5-flash-lite",
-      "description": "The language model of OpenRouter that writes the text in English, or an empty text to keep the text as spoken."
+      "description": "The language model of OpenRouter that writes the text in the language of the key language, or an empty text to keep the text as spoken."
     }
   }
 }

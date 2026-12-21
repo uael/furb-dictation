@@ -5,9 +5,11 @@ import asyncio
 import json
 import math
 import os
+import re
 import shutil
 import threading
 import wave
+import pytest
 from array import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,12 +20,13 @@ TURNS = [
   ["user", "Use **kubectl** (spoken: cubectl): the command line of Kubernetes. Deploy it with FurbLand.", None, None],
   ["assistant", "await bash('kubectl get pods')", None, None],
 ]
-SETTINGS = {"final": "exact/final", "live": "fast/live", "english": "fast/english"}
+SETTINGS = {"final": "exact/final", "live": "fast/live", "translator": "fast/translator"}
 
 
 class OpenRouter(ThreadingHTTPServer):
   """A fake OpenRouter: each speech model writes its own text, and the language model writes the text that it gets
-  after `EN:`. It keeps each request, and whether it carried the key."""
+  after the first two letters of the language that its prompt names, as `EN:`. It keeps each request, and whether it
+  carried the key."""
 
   def __init__(self) -> None:
     self.asked: list[tuple[str, dict, bool]] = []
@@ -45,7 +48,9 @@ class Handler(BaseHTTPRequestHandler):
       said = {"fast/live": "ouvre le", "exact/final": "ouvre le cubectl"}[body["model"]]
       answer = {"text": said}
     else:
-      answer = {"choices": [{"message": {"content": "EN: " + body["messages"][1]["content"]}}]}
+      language = re.search(r"Write that message in (\w+)", body["messages"][0]["content"])
+      code = language[1][:2].upper() if language else "??"
+      answer = {"choices": [{"message": {"content": f"{code}: " + body["messages"][1]["content"]}}]}
     data = json.dumps(answer).encode()
     self.send_response(200)
     self.send_header("content-type", "application/json")
@@ -70,8 +75,9 @@ def tone(path: Path, seconds: float, loud: float) -> Path:
 class Window:
   """The fake window: it mounts the view of the part, answers each request, and keeps each effect."""
 
-  def __init__(self, child: asyncio.subprocess.Process) -> None:
+  def __init__(self, child: asyncio.subprocess.Process, settings: dict[str, object]) -> None:
     self.child = child
+    self.settings = settings
     self.effects: list[dict] = []
     self.trees: list[dict] = []
     self.reader = asyncio.create_task(self.read())
@@ -93,7 +99,7 @@ class Window:
           self.effects.append(asked["effect"])
           answer = {"answer": "done"}
         case "config":
-          data = [{"key": ["dictation", key], "value": value, "skill": "dictation"} for key, value in SETTINGS.items()]
+          data = [{"key": ["dictation", key], "value": value, "skill": "dictation"} for key, value in self.settings.items()]
           answer = {"answer": "values", "data": data}
         case "turns":
           answer = {"answer": "values", "data": TURNS}
@@ -123,7 +129,7 @@ def client(folder: Path) -> Path:
   return folder
 
 
-async def opened(api: str, microphone: Path) -> Window:
+async def opened(api: str, microphone: Path, settings: dict[str, object] = SETTINGS) -> Window:
   uv = shutil.which("uv")
   assert uv
   environment = {
@@ -137,7 +143,7 @@ async def opened(api: str, microphone: Path) -> Window:
     uv, "run", "--quiet", "--script", str(KIT / "window.py"),
     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, env=environment,
   )
-  window = Window(child)
+  window = Window(child, settings)
   await window.say({"frame": "view.mount", "viewer": "v1", "life": "", "slot": {"slot": "footer"}, "skill": "dictation"})
   await window.until(lambda: window.trees, 60)
   return window
@@ -180,6 +186,60 @@ def test_a_press_of_the_bar_opens_the_settings_of_the_kit(tmp_path: Path) -> Non
     await window.gesture("press")
     await window.until(lambda: window.effects)
     assert window.effects == [{"effect": "open", "url": "settings://dictation"}]
+
+  try:
+    run(test)
+  finally:
+    server.shutdown()
+
+
+@pytest.mark.parametrize(
+  ("language", "written"),
+  [(None, "EN: ouvre le kubectl"), ("Spanish", "SP: ouvre le kubectl"), ("", "ouvre le kubectl")],
+)
+def test_the_text_comes_out_in_the_language_of_the_key_language_english_by_default_and_as_spoken_when_it_is_empty(
+  tmp_path: Path, language: str | None, written: str
+) -> None:
+  server = OpenRouter()
+  settings = {**SETTINGS, "live": ""} | ({} if language is None else {"language": language})
+
+  async def test() -> None:
+    window = await opened(server.api, tone(tmp_path / "said.wav", 2, 0.3), settings)
+    await window.gesture("hold")
+    await asyncio.sleep(1)
+    await window.gesture("release")
+    await window.until(lambda: window.spoken(True))
+    assert window.spoken(True) == [written]
+    chats = [body for path, body, _ in server.asked if path == "/chat/completions"]
+    assert [body["model"] for body in chats] == ([] if language == "" else ["fast/translator"])
+    window.child.kill()
+
+  try:
+    run(test)
+  finally:
+    server.shutdown()
+
+
+def test_a_config_that_holds_the_old_key_english_translates_with_it_and_says_once_that_the_key_changed(
+  tmp_path: Path,
+) -> None:
+  server = OpenRouter()
+  settings = {"final": "exact/final", "live": "", "translator": "fast/translator", "english": "old/english"}
+
+  async def test() -> None:
+    window = await opened(server.api, tone(tmp_path / "said.wav", 6, 0.3), settings)
+    for _ in range(2):
+      done = len(window.spoken(True))
+      await window.gesture("hold")
+      await asyncio.sleep(1)
+      await window.gesture("release")
+      await window.until(lambda: len(window.spoken(True)) > done)
+    assert window.spoken(True) == ["EN: ouvre le kubectl"] * 2
+    chats = [body["model"] for path, body, _ in server.asked if path == "/chat/completions"]
+    assert chats == ["old/english"] * 2
+    notices = [one["text"] for one in window.effects if one["effect"] == "notice"]
+    assert notices == ["Dictation: the key english is now translator, and the key language names the language of the text"]
+    window.child.kill()
 
   try:
     run(test)

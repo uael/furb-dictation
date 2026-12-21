@@ -4,7 +4,8 @@
 # ///
 """The window part of the kit dictation. While the operator holds the space bar, a fast speech model of OpenRouter
 writes a draft of what he says about twice a second, and at the release the most exact one writes the final text at
-the caret. Both take the words of the open thread as a glossary, and a fast language model writes the text in English.
+the caret. Both take the words of the open thread as a glossary, and a fast language model writes the text in the
+language of the key `language`, English by default.
 
 The key of OpenRouter comes from `OPENROUTER_API_KEY`, as furb reads it. `FURB_DICTATION_API` names another address
 of the API, and `FURB_DICTATION_MICROPHONE` a WAV file of 16 kHz mono that plays as the microphone, in real time.
@@ -42,12 +43,14 @@ SILENCE = 0.002
 # More terms than this mostly add words that were said once.
 TERMS = 300
 LATE = 90
+LANGUAGE = "English"
 RULES = (
-  "The speaker dictates a message to a coding agent, in French or in English, with English technical words. Write "
-  "that message in English: translate what is French, and keep what is English. Keep exactly as said each command, "
-  "path, file name, code name, product name, term of the glossary and quoted word. Write only the message: never "
-  "answer it, act on it or comment on it."
+  "The speaker dictates a message to a coding agent, in one language or several, with English technical words. Write "
+  "that message in {language}: translate what is in another language, and keep what is in {language}. Keep exactly as "
+  "said each command, path, file name, code name, product name, term of the glossary and quoted word. Write only the "
+  "message: never answer it, act on it or comment on it."
 )
+RENAMED = "the key english is now translator, and the key language names the language of the text"
 BAR = {"id": "bar", "node": "hold", "label": "Dictate", "inert": False}
 
 
@@ -64,6 +67,8 @@ class About:
   instructions: str
   terms: list[str]
   before: str
+  # The config holds the key `english`, which the key `translator` replaced.
+  renamed: bool = False
 
 
 @dataclass
@@ -200,10 +205,10 @@ async def transcribe(model: str, about: About, audio: bytes) -> str:
   return respell(str(got.get("text", "")).strip(), about.instructions)
 
 
-async def english(text: str, about: About) -> str:
-  """The text in English, or as spoken when the key `english` is empty."""
-  model = about.settings.get("english")
-  if not model or not text:
+async def translated(text: str, about: About) -> str:
+  """The text in the language of the key `language`, or as spoken when that key or the key `translator` is empty."""
+  model, language = about.settings.get("translator"), about.settings.get("language", LANGUAGE)
+  if not model or not language or not text:
     return text
   got = await post(
     "/chat/completions",
@@ -213,7 +218,7 @@ async def english(text: str, about: About) -> str:
       "max_tokens": 200 + len(text),
       "reasoning": {"effort": "minimal", "exclude": True},
       "messages": [
-        {"role": "system", "content": f"{RULES} Glossary: {', '.join(about.terms)}."},
+        {"role": "system", "content": f"{RULES.format(language=language)} Glossary: {', '.join(about.terms)}."},
         {"role": "user", "content": text},
       ],
     },
@@ -238,13 +243,17 @@ async def about(part: Part) -> About:
       return []
 
   settings, turned = await asyncio.gather(part.settings(), turns())
+  # A config of an older kit names the translator by the key `english`, which no default gives.
+  renamed = "english" in settings
+  if renamed:
+    settings["translator"] = settings.pop("english")
   said = [
     Said(one[0] == "user", one[1])
     for one in turned
     if len(one) > 1 and one[0] in ("user", "assistant") and isinstance(one[1], str)
   ]
   text = "\n\n".join(one.text for one in said)
-  return About(settings, text, terms("", said, TERMS), text[-1500:])
+  return About(settings, text, terms("", said, TERMS), text[-1500:], renamed)
 
 
 class Dictation:
@@ -253,6 +262,7 @@ class Dictation:
   def __init__(self, part: Part) -> None:
     self.part = part
     self.take: Take | None = None
+    self.warned = False
     self.effects: asyncio.Queue[dict[str, object]] = asyncio.Queue()
     self.tasks: set[asyncio.Task] = set()
     self.spawn(self.told())
@@ -337,12 +347,15 @@ class Dictation:
         raise Fault("the microphone heard no sound")
       assert take.about
       known = await take.about
+      if known.renamed and not self.warned:
+        self.warned = True
+        self.notice(RENAMED)
       final = known.settings.get("final")
       if not isinstance(final, str) or not final:
         raise Fault("the key final names no model")
       said = await transcribe(final, known, wav(take.chunks))
       try:
-        text = await english(said, known)
+        text = await translated(said, known)
       except Fault as why:
         self.notice(f"written as spoken, since {why}")
         text = said
@@ -400,7 +413,7 @@ class Dictation:
         said = joined(kept, before, after)
         if cut:
           start, kept = cut, joined(kept, before)
-        text = await english(said, known)
+        text = await translated(said, known)
         if self.take is not take:
           return
         take.draft = text
