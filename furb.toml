@@ -1,0 +1,4 @@
+name = "dictation"
+description = "Writes what the operator says into the input of the window while he holds the space bar."
+window = "window.py"
+config = "keys.json"
