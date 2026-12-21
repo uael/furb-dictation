@@ -172,6 +172,21 @@ def test_a_hold_writes_drafts_and_its_release_writes_the_final_text_in_english_w
   server.shutdown()
 
 
+def test_a_press_of_the_bar_opens_the_settings_of_the_kit(tmp_path: Path) -> None:
+  server = OpenRouter()
+
+  async def test() -> None:
+    window = await opened(server.api, tone(tmp_path / "said.wav", 2, 0.3))
+    await window.gesture("press")
+    await window.until(lambda: window.effects)
+    assert window.effects == [{"effect": "open", "url": "settings://dictation"}]
+
+  try:
+    run(test)
+  finally:
+    server.shutdown()
+
+
 def test_a_cancel_drops_the_hold_and_writes_nothing(tmp_path: Path) -> None:
   server = OpenRouter()
 

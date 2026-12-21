@@ -288,6 +288,8 @@ class Dictation:
         self.release()
       case "cancel":
         self.cancel()
+      case "press":
+        self.say({"effect": "open", "url": "settings://dictation"})
 
   def hold(self) -> None:
     if self.take:
