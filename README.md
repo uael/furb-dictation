@@ -28,7 +28,11 @@ The first hold installs the audio library of the kit, so it can take some second
 - Push Escape while you hold the bar to drop the dictation.
 - Click the bar, or send `/voice`, to open the settings of the kit.
 - Send `/voice terms` to see the glossary that the kit sends with your voice.
-- Send `/voice retry` to send the last recording again, as after a fault of the network.
+- Send `/voice retry` to send the last recording again, as after a fault of the network, or to write a text that came
+  after you typed.
+
+When no text comes, the window says what it waits for, as `no text yet, waiting for OpenRouter`. When the final text
+fails, the draft stays.
 
 The kit reads the turns of the open thread. Each name, tool and term of those turns goes to the speech models as a
 glossary, so they spell your words right. A skill can also give a term and how people say it, as

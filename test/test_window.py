@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import wave
 import pytest
 from array import array
@@ -32,6 +33,9 @@ class OpenRouter(ThreadingHTTPServer):
     self.asked: list[tuple[str, dict, bool]] = []
     # How many requests of the final text fail before one passes.
     self.failing = 0
+    # How long each draft takes, and whether each connection ends with no answer.
+    self.slow = 0.0
+    self.drops = False
     super().__init__(("127.0.0.1", 0), Handler)
     threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -46,6 +50,11 @@ class Handler(BaseHTTPRequestHandler):
   def do_POST(self) -> None:
     body = json.loads(self.rfile.read(int(self.headers["content-length"])))
     self.server.asked.append((self.path, body, self.headers["authorization"] == f"Bearer {KEY}"))
+    if self.server.drops:
+      self.close_connection = True
+      return
+    if body["model"] == "fast/live":
+      time.sleep(self.server.slow)
     if self.path == "/audio/transcriptions" and body["model"] == "exact/final" and self.server.failing:
       self.server.failing -= 1
       data = json.dumps({"error": {"message": "the provider is down"}}).encode()
@@ -91,6 +100,9 @@ class Window:
     self.settings = settings
     self.effects: list[dict] = []
     self.trees: list[dict] = []
+    # Whether the life of the open thread answers no ask of its turns, and whether the window leaves out a final text.
+    self.mute = False
+    self.leaves = False
     self.reader = asyncio.create_task(self.read())
 
   async def say(self, frame: dict) -> None:
@@ -109,9 +121,15 @@ class Window:
         case "view.effect":
           self.effects.append(asked["effect"])
           answer = {"answer": "done"}
+          if self.leaves and asked["effect"].get("done"):
+            error = {"error": "refused", "why": "The operator wrote first."}
+            await self.say({"frame": "refused", "id": asked["id"], "why": "The operator wrote first.", "error": error})
+            continue
         case "config":
           data = [{"key": ["dictation", key], "value": value, "skill": "dictation"} for key, value in self.settings.items()]
           answer = {"answer": "values", "data": data}
+        case "turns" if self.mute:
+          continue
         case "turns":
           answer = {"answer": "values", "data": TURNS}
       await self.say({"frame": "reply", "id": asked["id"], "answer": answer})
@@ -125,6 +143,9 @@ class Window:
         await asyncio.sleep(0.05)
 
     await asyncio.wait_for(waited(), seconds)
+
+  def notices(self) -> list[str]:
+    return [one["text"] for one in self.effects if one["effect"] == "notice"]
 
   def spoken(self, done: bool) -> list[str]:
     return [one["text"] for one in self.effects if one["effect"] == "spoken" and one["done"] == done]
@@ -253,8 +274,8 @@ def test_a_config_that_holds_the_old_key_english_translates_with_it_and_says_onc
     assert window.spoken(True) == ["EN: ouvre le kubectl"] * 2
     chats = [body["model"] for path, body, _ in server.asked if path == "/chat/completions"]
     assert chats == ["old/english"] * 2
-    notices = [one["text"] for one in window.effects if one["effect"] == "notice"]
-    assert notices == ["Dictation: the key english is now translator, and the key language names the language of the text"]
+    await window.until(window.notices)
+    assert window.notices() == ["Dictation: the key english is now translator, and the key language names the language of the text"]
     window.child.kill()
 
   try:
@@ -314,8 +335,8 @@ def test_a_final_text_that_fails_says_how_to_retry_and_voice_retry_sends_the_sam
     await window.gesture("release")
     await window.until(lambda: window.spoken(True))
     assert window.spoken(True) == [""]
-    notices = [one["text"] for one in window.effects if one["effect"] == "notice"]
-    assert notices and notices[-1].endswith("/voice retry sends it again")
+    await window.until(window.notices)
+    assert window.notices()[-1].endswith("/voice retry sends it again")
     await window.gesture("submit", "voice", "retry")
     await window.until(lambda: len(window.spoken(True)) > 1)
     assert window.spoken(True)[1] == "EN: ouvre le kubectl"
@@ -389,9 +410,100 @@ def test_a_silent_microphone_ends_the_hold_with_no_text_and_says_why(tmp_path: P
     await window.gesture("release")
     await window.until(lambda: window.spoken(True))
     assert window.spoken(True) == [""]
-    assert {"effect": "notice", "text": "Dictation: the microphone heard no sound"} in window.effects
+    await window.until(window.notices)
+    assert window.notices() == ["Dictation: the microphone heard no sound"]
     assert server.asked == []
     window.child.kill()
 
   run(test)
   server.shutdown()
+
+
+def test_a_draft_that_does_not_come_says_what_it_waits_on_and_the_text_still_comes(tmp_path: Path) -> None:
+  server = OpenRouter()
+  server.slow = 6
+
+  async def test() -> None:
+    window = await opened(server.api, tone(tmp_path / "said.wav", 8, 0.3))
+    await window.gesture("hold")
+    await window.until(window.notices)
+    assert window.notices() == ["no text yet, waiting for OpenRouter"] and window.spoken(False) == []
+    await window.gesture("release")
+    await window.until(lambda: window.spoken(True))
+    assert window.spoken(True) == ["EN: ouvre le kubectl"]
+    window.child.kill()
+
+  try:
+    run(test)
+  finally:
+    server.shutdown()
+
+
+def test_a_connection_that_ends_with_no_answer_says_so_and_ends_the_hold(tmp_path: Path) -> None:
+  server = OpenRouter()
+  server.drops = True
+
+  async def test() -> None:
+    window = await opened(server.api, tone(tmp_path / "said.wav", 8, 0.3))
+    await window.gesture("hold")
+    await window.until(window.notices)
+    assert window.notices()[0].startswith("Dictation: no draft: fast/live: ")
+    await window.gesture("release")
+    await window.until(lambda: window.spoken(True))
+    assert window.spoken(True) == [""]
+    await window.until(lambda: window.notices()[-1].endswith("/voice retry sends it again"))
+    window.child.kill()
+
+  try:
+    run(test)
+  finally:
+    server.shutdown()
+
+
+def test_a_session_that_gives_no_turns_holds_no_draft_and_no_final_text_back(tmp_path: Path) -> None:
+  server = OpenRouter()
+
+  async def test() -> None:
+    window = await opened(server.api, tone(tmp_path / "said.wav", 8, 0.3))
+    window.mute = True
+    await window.gesture("hold")
+    await window.until(lambda: window.spoken(False))
+    await window.gesture("release")
+    await window.until(lambda: window.spoken(True))
+    assert window.spoken(True) == ["EN: ouvre le cubectl"]
+    await window.until(lambda: len(window.notices()) > 1)
+    assert window.notices() == [
+      "waiting for the words of the session",
+      "Dictation: written with no words of the session, which did not answer",
+    ]
+    window.child.kill()
+
+  try:
+    run(test)
+  finally:
+    server.shutdown()
+
+
+def test_a_text_that_the_window_leaves_out_says_so_and_voice_retry_writes_it_with_no_other_request(
+  tmp_path: Path,
+) -> None:
+  server = OpenRouter()
+
+  async def test() -> None:
+    window = await opened(server.api, tone(tmp_path / "said.wav", 2, 0.3), {**SETTINGS, "live": ""})
+    window.leaves = True
+    await window.gesture("hold")
+    await asyncio.sleep(1)
+    await window.gesture("release")
+    await window.until(window.notices)
+    assert window.notices() == ["Dictation: you wrote first: /voice retry writes the text"]
+    window.leaves, asked = False, len(server.asked)
+    await window.gesture("submit", "voice", "retry")
+    await window.until(lambda: len(window.spoken(True)) > 1)
+    assert window.spoken(True) == ["EN: ouvre le kubectl"] * 2 and len(server.asked) == asked
+    window.child.kill()
+
+  try:
+    run(test)
+  finally:
+    server.shutdown()

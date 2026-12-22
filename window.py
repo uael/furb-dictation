@@ -19,11 +19,13 @@ and the model of the local speech.
 
 import asyncio
 import base64
+import http.client
 import io
 import json
 import math
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 import wave
@@ -51,6 +53,15 @@ SILENCE = 0.002
 # More terms than this mostly add words that were said once.
 TERMS = 300
 LATE = 90
+# How long a text does not come before the window says what it waits on.
+WAITS = 3
+# How long the final text waits for the words of the session, which a life at work can give late.
+WORDS = 5
+# How long a release waits for its final text, which is less than the window waits for it.
+FINAL = 50
+OPENROUTER = "OpenRouter"
+VOICE_OF_HIS = "your voice"
+MICROPHONE = "the microphone"
 # The value of the key final that names the local speech, and how long a release waits for its final text.
 LOCAL = "whisper"
 STOPPED = 10
@@ -80,13 +91,13 @@ class Fault(Exception):
 
 @dataclass
 class About:
-  """What a transcription takes from the session: the keys of the kit, the text of the turns, which holds the
-  glossaries of the skills, the terms, and the end of the conversation."""
+  """What a transcription takes from the session: the keys of the kit, then, once the session gives its turns, their
+  text, which holds the glossaries of the skills, the terms, and the end of the conversation."""
 
   settings: dict[str, object]
-  instructions: str
-  terms: list[str]
-  before: str
+  instructions: str = ""
+  terms: list[str] = field(default_factory=list)
+  before: str = ""
   # The config holds the key `english`, which the key `translator` replaced.
   renamed: bool = False
 
@@ -102,6 +113,12 @@ class Take:
   draft: str = ""
   source: "Microphone | Played | None" = None
   about: "asyncio.Task[About] | None" = None
+  words: "asyncio.Task[None] | None" = None
+  # What the text of the take waits on, since when, and what says it.
+  on: str = MICROPHONE
+  since: float = field(default_factory=time.monotonic)
+  watch: "asyncio.Task[None] | None" = None
+  released: bool = False
   drafts: "asyncio.Task[None] | None" = None
   local: "Listen | None" = None
   final: "asyncio.Future[str] | None" = None
@@ -243,7 +260,7 @@ class Listen:
         if take.final and not take.final.done():
           take.final.set_result(text)
       case {"text": str(text)} if recording:
-        recording.draft = text
+        recording.draft, recording.since = text, time.monotonic()
         self.dictation.spoken(text, False)
       case {"error": str(error)} if self.takes:
         take = self.takes.pop(0)
@@ -312,7 +329,8 @@ def posted(path: str, body: dict[str, object]) -> object:
     except (ValueError, KeyError, TypeError):
       why = text[:300]
     raise Fault(f"{model}: {refused.code} {why}") from None
-  except (urllib.error.URLError, TimeoutError, ValueError) as failed:
+  # A server that ends the connection with no answer raises an error of http.client or of the socket.
+  except (OSError, http.client.HTTPException, ValueError) as failed:
     raise Fault(f"{model}: {failed}") from None
 
 
@@ -377,27 +395,32 @@ def task(settings: dict[str, object]) -> str:
 
 
 async def about(part: Part) -> About:
-  """What the session gives a dictation: the keys of the kit and the turns of the open thread, or no turns when none
-  is open."""
-
-  async def turns() -> list[list[object]]:
-    try:
-      return await part.turns()
-    except Refused:
-      return []
-
-  settings, turned = await asyncio.gather(part.settings(), turns())
+  """What the window gives a dictation at once: the keys of the kit."""
+  settings = await part.settings()
   # A config of an older kit names the translator by the key `english`, which no default gives.
   renamed = "english" in settings
   if renamed:
     settings["translator"] = settings.pop("english")
+  return About(settings, renamed=renamed)
+
+
+async def words(part: Part, known: "asyncio.Task[About]") -> None:
+  """The words of the turns of the open thread, added to what a transcription takes once its life gives them, or none
+  when no thread is open. A life at work gives them late, so no draft waits for them."""
+  try:
+    turned = await part.turns()
+  except Refused:
+    return
   said = [
     Said(one[0] == "user", one[1])
     for one in turned
     if len(one) > 1 and one[0] in ("user", "assistant") and isinstance(one[1], str)
   ]
   text = "\n\n".join(one.text for one in said)
-  return About(settings, text, terms("", said, TERMS), text[-1500:], renamed)
+  # The turns of a long thread take seconds to read, and the microphone never waits for them.
+  found = await asyncio.to_thread(terms, "", said, TERMS)
+  about = await known
+  about.instructions, about.terms, about.before = text, found, text[-1500:]
 
 
 class Dictation:
@@ -408,6 +431,8 @@ class Dictation:
     self.part = part
     self.take: Take | None = None
     self.last: Take | None = None
+    # The last text that the window left out, since the operator wrote before it came.
+    self.left = ""
     self.listen: Listen | None = None
     # Whether the key final named the local speech when the part last read the keys: a change of the key takes the
     # next hold.
@@ -438,7 +463,29 @@ class Dictation:
       try:
         await self.part.effect(effect)
       except Refused as why:
-        print(f"The window refused {effect['effect']}: {why}", file=sys.stderr)
+        if effect.get("done") and effect.get("text"):
+          self.left = str(effect["text"])
+          self.notice("you wrote first: /voice retry writes the text")
+        else:
+          print(f"The window refused {effect['effect']}: {why}", file=sys.stderr)
+
+  def asked(self, take: Take) -> None:
+    """What the session gives a take, asked, and what the text of the take waits on, said while none comes."""
+    take.about = self.spawn(about(self.part))
+    take.words = self.spawn(words(self.part, take.about))
+    take.watch = self.spawn(self.watched(take))
+
+  async def watched(self, take: Take) -> None:
+    """Says what the text of a take waits on each time that none came for a while, so the operator never looks at a
+    window that stands still with no reason."""
+    said = ""
+    while True:
+      await asyncio.sleep(0.25)
+      late = bool(take.on) and time.monotonic() - take.since > WAITS
+      says = f"{'' if take.released else 'no text yet, '}waiting for {take.on}" if late else ""
+      if says and says != said:
+        self.say({"effect": "notice", "text": says})
+      said = says
 
   async def prepared(self) -> None:
     """The local speech started with the part when the keys name it, so its model is ready before the first hold."""
@@ -479,38 +526,46 @@ class Dictation:
         self.spawn(self.glossary())
       case "retry" if self.take:
         self.notice("a dictation runs: release the bar first")
+      case "retry" if self.left:
+        self.spoken(self.left, True)
+        self.left = ""
       case "retry" if not self.last:
         self.notice("no recording of the microphone to send again")
       case "retry":
         assert self.last
+        self.notice("sends the last recording again")
         again = Take(chunks=self.last.chunks, levels=self.last.levels)
-        again.about = self.spawn(about(self.part))
+        self.asked(again)
         self.spawn(self.finished(again))
       case _:
         self.notice(f"/voice takes terms or retry, not {word}")
 
   async def glossary(self) -> None:
+    known = self.spawn(about(self.part))
     try:
-      known = await about(self.part)
+      await words(self.part, known)
+      found = (await known).terms
     except Refused as why:
       self.notice(f"the window gave no keys: {why}")
       return
-    self.notice("glossary: " + (", ".join(known.terms) or "no terms"))
+    self.notice("glossary: " + (", ".join(found) or "no terms"))
 
   def hold(self) -> None:
     if self.take:
       return
     take = self.take = Take()
-    take.about = self.spawn(about(self.part))
+    self.asked(take)
     if self.local:
+      take.on = "the local speech"
       take.drafts = self.spawn(self.listened(take))
       return
     try:
       take.source = microphone(lambda chunk: self.chunk(take, chunk))
     except Exception as failed:
-      self.take = None
-      self.notice(f"the microphone does not open: {failed}")
+      self.ended(take)
+      self.unwatched(take)
       self.spoken("", True)
+      self.notice(f"the microphone does not open: {failed}")
       return
     take.drafts = self.spawn(self.drafted(take))
 
@@ -532,6 +587,8 @@ class Dictation:
       return
     take.chunks.append(samples)
     take.levels.append(level(samples))
+    if take.on == MICROPHONE:
+      take.on = VOICE_OF_HIS
     self.say({"effect": "level", "level": min(100, round(math.sqrt(take.levels[-1]) * 200))})
 
   def ended(self, take: Take) -> None:
@@ -544,42 +601,59 @@ class Dictation:
     if take.drafts:
       take.drafts.cancel()
 
+  def unwatched(self, take: Take) -> None:
+    for task in (take.watch, take.words):
+      if task:
+        task.cancel()
+
   def cancel(self) -> None:
-    if self.take:
-      self.ended(self.take)
+    if take := self.take:
+      self.ended(take)
+      self.unwatched(take)
 
   def release(self) -> None:
     if take := self.take:
       self.ended(take)
+      self.left = ""
       if take.chunks:
         self.last = take
       self.spawn(self.finished(take))
 
   async def finished(self, take: Take) -> None:
-    """The final text of a take at the caret, or a notice of why there is none."""
-    text = ""
+    """The final text of a take at the caret, or its draft when none comes, then why: the text of a hold ends each
+    notice that the window shows of it. Each release gets its text, also after a fault that no step expects, since the
+    window waits for it."""
+    take.released, take.since = True, time.monotonic()
+    take.on = "the words of the session"
+    text, whys = take.draft, []
     try:
-      assert take.about
-      known = await take.about
-      if known.renamed and not self.warned:
-        self.warned = True
-        self.notice(RENAMED)
-      if take.final:
-        said, english = await self.local_text(take, known), take.task == "translate"
-      else:
-        said, english = await self.remote_text(take, known), False
-      try:
-        text = said if english else await translated(said, known)
-      except Fault as why:
-        self.notice(f"written as spoken, since {why}")
-        text = said
+      async with asyncio.timeout(FINAL):
+        assert take.about and take.words
+        known = await take.about
+        if known.renamed and not self.warned:
+          self.warned = True
+          whys.append(RENAMED)
+        if (await asyncio.wait({take.words}, timeout=WORDS))[1]:
+          whys.append("written with no words of the session, which did not answer")
+        take.on = "the local speech" if take.final else OPENROUTER
+        if take.final:
+          said, english = await self.local_text(take, known), take.task == "translate"
+        else:
+          said, english = await self.remote_text(take, known), False
+        text, take.on = said, OPENROUTER
+        try:
+          text = said if english else await translated(said, known)
+        except Fault as why:
+          whys.append(f"written as spoken, since {why}")
       if not text:
-        self.notice("no words heard")
-    except Fault as why:
-      self.notice(str(why))
-    except Refused as why:
-      self.notice(f"the window gave no keys: {why}")
+        whys.append("no words heard")
+    except Exception as why:
+      reason = {TimeoutError: f"{take.on} gave no answer in {FINAL} s. {RETRY}"}.get(type(why)) or str(why) or repr(why)
+      whys.append(f"the draft stays: {reason}" if text and text == take.draft else reason)
+    self.unwatched(take)
     self.spoken(text, True)
+    for one in whys:
+      self.notice(one)
 
   async def remote_text(self, take: Take, known: About) -> str:
     if max(take.levels, default=0) < SILENCE:
@@ -609,6 +683,7 @@ class Dictation:
       return
     model = known.settings.get("live")
     if not isinstance(model, str) or not model:
+      take.on = "the release of the bar"
       return
     start, seen, kept = 0, 0, ""
 
@@ -620,6 +695,7 @@ class Dictation:
       # A model makes up words for a part where nobody speaks.
       if not any(one > quiet() for one in take.levels[lo:hi]):
         return ""
+      take.on = OPENROUTER
       return await transcribe(model, known, wav(take.chunks[lo:hi]))
 
     def paused(stop: int) -> int | None:
@@ -649,11 +725,15 @@ class Dictation:
         text = await translated(said, known)
         if self.take is not take:
           return
-        take.draft = text
-        self.spoken(text, False)
-    except Fault as why:
+        if text:
+          take.draft, take.since = text, time.monotonic()
+          self.spoken(text, False)
+        else:
+          take.on = VOICE_OF_HIS
+    except Exception as why:
       if self.take is take:
-        self.notice(f"no live text: {why}")
+        take.on = ""
+        self.notice(f"no draft: {str(why) or repr(why)}")
 
 
 async def main() -> None:
