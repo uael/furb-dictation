@@ -30,6 +30,8 @@ class OpenRouter(ThreadingHTTPServer):
 
   def __init__(self) -> None:
     self.asked: list[tuple[str, dict, bool]] = []
+    # How many requests of the final text fail before one passes.
+    self.failing = 0
     super().__init__(("127.0.0.1", 0), Handler)
     threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -44,6 +46,15 @@ class Handler(BaseHTTPRequestHandler):
   def do_POST(self) -> None:
     body = json.loads(self.rfile.read(int(self.headers["content-length"])))
     self.server.asked.append((self.path, body, self.headers["authorization"] == f"Bearer {KEY}"))
+    if self.path == "/audio/transcriptions" and body["model"] == "exact/final" and self.server.failing:
+      self.server.failing -= 1
+      data = json.dumps({"error": {"message": "the provider is down"}}).encode()
+      self.send_response(502)
+      self.send_header("content-type", "application/json")
+      self.send_header("content-length", str(len(data)))
+      self.end_headers()
+      self.wfile.write(data)
+      return
     if self.path == "/audio/transcriptions":
       said = {"fast/live": "ouvre le", "exact/final": "ouvre le cubectl"}[body["model"]]
       answer = {"text": said}
@@ -105,8 +116,8 @@ class Window:
           answer = {"answer": "values", "data": TURNS}
       await self.say({"frame": "reply", "id": asked["id"], "answer": answer})
 
-  async def gesture(self, kind: str) -> None:
-    await self.say({"frame": "view.event", "viewer": "v1", "node": "bar", "kind": kind, "value": None})
+  async def gesture(self, kind: str, node: str = "bar", value: str | None = None) -> None:
+    await self.say({"frame": "view.event", "viewer": "v1", "node": node, "kind": kind, "value": value})
 
   async def until(self, found, seconds: float = 20) -> None:
     async def waited() -> None:
@@ -129,7 +140,9 @@ def client(folder: Path) -> Path:
   return folder
 
 
-async def opened(api: str, microphone: Path, settings: dict[str, object] = SETTINGS) -> Window:
+async def opened(
+  api: str, microphone: Path, settings: dict[str, object] = SETTINGS, outside: dict[str, str] | None = None
+) -> Window:
   uv = shutil.which("uv")
   assert uv
   environment = {
@@ -138,6 +151,7 @@ async def opened(api: str, microphone: Path, settings: dict[str, object] = SETTI
     "FURB_DICTATION_API": api,
     "FURB_DICTATION_MICROPHONE": str(microphone),
     "OPENROUTER_API_KEY": KEY,
+    **(outside or {}),
   }
   child = await asyncio.create_subprocess_exec(
     uv, "run", "--quiet", "--script", str(KIT / "window.py"),
@@ -160,7 +174,9 @@ def test_a_hold_writes_drafts_and_its_release_writes_the_final_text_in_english_w
 
   async def test() -> None:
     window = await opened(server.api, tone(tmp_path / "said.wav", 2, 0.3))
-    assert window.trees == [{"id": "bar", "node": "hold", "label": "Dictate", "inert": False}]
+    bar = {"id": "bar", "node": "hold", "label": "Dictate", "inert": False}
+    assert [one["children"][0] for one in window.trees] == [bar]
+    assert window.trees[0]["children"][1]["node"] == "command" and window.trees[0]["children"][1]["name"] == "voice"
     await window.gesture("hold")
     await window.until(lambda: window.spoken(False))
     assert window.spoken(False)[0] == "EN: ouvre le"
@@ -262,6 +278,105 @@ def test_a_cancel_drops_the_hold_and_writes_nothing(tmp_path: Path) -> None:
 
   run(test)
   server.shutdown()
+
+
+def test_the_command_voice_opens_the_settings_of_the_kit_and_says_the_glossary_of_the_thread(tmp_path: Path) -> None:
+  server = OpenRouter()
+
+  async def test() -> None:
+    window = await opened(server.api, tone(tmp_path / "said.wav", 2, 0.3))
+    await window.gesture("submit", "voice", "")
+    await window.until(lambda: window.effects)
+    assert window.effects == [{"effect": "open", "url": "settings://dictation"}]
+    await window.gesture("submit", "voice", "terms")
+    await window.until(lambda: len(window.effects) > 1)
+    said = window.effects[1]["text"]
+    assert said.startswith("Dictation: glossary: ") and "kubectl" in said and "FurbLand" in said
+    assert server.asked == []
+    window.child.kill()
+
+  try:
+    run(test)
+  finally:
+    server.shutdown()
+
+
+def test_a_final_text_that_fails_says_how_to_retry_and_voice_retry_sends_the_same_recording_again(
+  tmp_path: Path,
+) -> None:
+  server = OpenRouter()
+  server.failing = 1
+
+  async def test() -> None:
+    window = await opened(server.api, tone(tmp_path / "said.wav", 2, 0.3), {**SETTINGS, "live": ""})
+    await window.gesture("hold")
+    await asyncio.sleep(1)
+    await window.gesture("release")
+    await window.until(lambda: window.spoken(True))
+    assert window.spoken(True) == [""]
+    notices = [one["text"] for one in window.effects if one["effect"] == "notice"]
+    assert notices and notices[-1].endswith("/voice retry sends it again")
+    await window.gesture("submit", "voice", "retry")
+    await window.until(lambda: len(window.spoken(True)) > 1)
+    assert window.spoken(True)[1] == "EN: ouvre le kubectl"
+    finals = [body["input_audio"]["data"] for path, body, _ in server.asked if path == "/audio/transcriptions"]
+    assert len(finals) == 2 and finals[0] == finals[1]
+    window.child.kill()
+
+  try:
+    run(test)
+  finally:
+    server.shutdown()
+
+
+LISTEN = """#!/bin/sh
+echo "$@" > "$(dirname "$0")/args"
+echo '{"loading":"download","done":50}'
+echo '{"ready":true}'
+while read -r line; do
+  case $line in
+    start) echo '{"level":40}'; echo '{"text":"open the"}' ;;
+    stop) echo '{"text":"open the cubectl","final":true}' ;;
+  esac
+done
+"""
+
+
+@pytest.mark.parametrize(
+  ("language", "task", "written", "chats"),
+  [(None, "translate", "open the kubectl", []), ("Spanish", "transcribe", "SP: open the kubectl", ["fast/translator"])],
+)
+def test_the_key_final_at_whisper_dictates_with_the_local_speech_and_asks_openrouter_no_speech(
+  tmp_path: Path, language: str | None, task: str, written: str, chats: list[str]
+) -> None:
+  server = OpenRouter()
+  listen = tmp_path / "fake" / "listen"
+  listen.parent.mkdir()
+  listen.write_text(LISTEN)
+  listen.chmod(0o755)
+  settings = {**SETTINGS, "final": "whisper"} | ({} if language is None else {"language": language})
+  outside = {"FURB_DICTATION_LISTEN": str(listen), "FURB_DICTATION_CACHE": str(tmp_path / "cache")}
+
+  async def test() -> None:
+    window = await opened(server.api, tone(tmp_path / "said.wav", 2, 0.3), settings, outside)
+    await window.until(lambda: (listen.parent / "args").exists())
+    await window.gesture("hold")
+    await window.until(lambda: window.spoken(False))
+    assert window.spoken(False) == ["open the"]
+    assert {"effect": "level", "level": 40} in window.effects
+    await window.gesture("release")
+    await window.until(lambda: window.spoken(True))
+    assert window.spoken(True) == [written]
+    assert (listen.parent / "args").read_text().split() == [str(tmp_path / "cache" / "models"), "auto", task]
+    assert {"effect": "notice", "text": "Dictation: downloads the model of the local speech, once: 50%"} in window.effects
+    assert [path for path, _, _ in server.asked if path == "/audio/transcriptions"] == []
+    assert [body["model"] for path, body, _ in server.asked if path == "/chat/completions"] == chats
+    window.child.kill()
+
+  try:
+    run(test)
+  finally:
+    server.shutdown()
 
 
 def test_a_silent_microphone_ends_the_hold_with_no_text_and_says_why(tmp_path: Path) -> None:

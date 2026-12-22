@@ -26,7 +26,9 @@ The first hold installs the audio library of the kit, so it can take some second
 - Hold the space bar in the window and speak.
 - Release the bar to write the final text at the caret.
 - Push Escape while you hold the bar to drop the dictation.
-- Click the bar to open the settings of the kit.
+- Click the bar, or send `/voice`, to open the settings of the kit.
+- Send `/voice terms` to see the glossary that the kit sends with your voice.
+- Send `/voice retry` to send the last recording again, as after a fault of the network.
 
 The kit reads the turns of the open thread. Each name, tool and term of those turns goes to the speech models as a
 glossary, so they spell your words right. A skill can also give a term and how people say it, as
@@ -44,13 +46,22 @@ Set the keys under `dictation` in a config of furb:
 | `language` | `English` | The language of the text, as `Spanish`. An empty text keeps the text as you said it. |
 | `translator` | `google/gemini-3.5-flash-lite` | The model that writes the text in that language. An empty text keeps the text as you said it. |
 
+### Local speech
+
+Set `final` to `whisper` to dictate with no network on a Mac: Whisper large-v3 turbo runs on the Neural Engine
+through [WhisperKit](https://github.com/argmaxinc/WhisperKit), and writes the draft and the final text. It needs the
+Swift of macOS, as Xcode or its command line tools give it. The first start builds the program `listen` of the kit and
+downloads its model of 632 MB into `~/Library/Caches/furb-dictation`, then prepares it for your Mac, which takes
+minutes once. Whisper writes English itself. For another language, the translator writes the text in it.
+
 The key `translator` was named `english` before: a config that still holds `english` keeps working, and the first
 dictation says that the key changed.
 
 ## What leaves your machine
 
 The audio of each hold goes to OpenRouter, with the glossary and the end of the open thread. Each request asks for
-providers that keep no data. Nothing else leaves the machine, and the kit keeps no audio on the disk.
+providers that keep no data. Nothing else leaves the machine, and the kit keeps no audio on the disk. With `final` set to
+`whisper`, the audio stays on your machine, and only a text to translate goes to OpenRouter, with the glossary.
 
 ## Cost
 

@@ -3,7 +3,7 @@
     "final": {
       "type": "string",
       "default": "elevenlabs/scribe-v2",
-      "description": "The speech model of OpenRouter that writes the final text when the operator releases the space bar."
+      "description": "The speech model of OpenRouter that writes the final text when the operator releases the space bar, or whisper for the local speech of this Mac, which also writes the draft."
     },
     "live": {
       "type": "string",
