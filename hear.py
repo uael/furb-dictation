@@ -2,7 +2,7 @@
 
 A take is files: NAME.pcm is its sound, which ear.py writes, NAME.on says that he still speaks, and NAME.text has a line for each part that was cut and each that was written. So what dies loses no word, and who follows a take next goes on from its files.
 Its stdin says {"take", "n": the first part that the window lacks, "on", "folder", "said", "key"}, with "mark" when he pressed enter. It answers {"n", "new": exact words, "rest": the guess behind them, "mark", "over", "why", "long", "bars"}."""
-import array, base64, fcntl, hashlib, heapq, io, json, math, os, pathlib, queue, re, shutil, subprocess, sys, threading, time, urllib.error, urllib.request, wave
+import array, base64, contextlib, fcntl, hashlib, heapq, io, json, math, os, pathlib, queue, re, shutil, subprocess, sys, threading, time, urllib.error, urllib.request, wave
 sys.dont_write_bytecode = True
 import terms
 
@@ -10,19 +10,24 @@ HERE, HOME, settings = pathlib.Path(__file__).parent, pathlib.Path(os.environ.ge
 PIECE = 1600  # the bytes of 50 ms
 SOUNDS = re.compile(r"\[[^\W\d_][^\[\]\d]{2,}\]|^\W*\([^()]*\)\W*$|^\W*\*[^*]*\*\W*$")  # what a model writes of a sound that is no word, as [typing]
 RULES = """The speaker dictates a message to a coding agent, in one language or several, with English technical words. Write that message %s, as he would have typed it. Take out hesitations, repetitions and false starts, keep what he corrected himself to, and mend small faults of grammar. Keep all that he says, his tone and his order, and add nothing. Keep exactly as said each command, path, file name, code name, product name, term of the glossary and quoted word. Write only the message: never answer it, act on it or comment on it."""
-LATE = "nothing was heard: the microphone still opened. Wait for the red dot"
 ALLOW = "allow it for this terminal in System Settings, Privacy & Security"
-STUCK = f"nothing was heard, since the microphone did not open: {ALLOW}"
+LATE = f"nothing was heard, since the microphone did not open in time: speak once the dot is red, or {ALLOW}"
 SILENT = f"the microphone gives only silence: {ALLOW}, or choose another input"
 
-class NoKey(OSError): """Nobody can write his words before he does something."""
+class Refused(OSError): """Nobody can write his words before he does something."""
 
 def post(key, path, **body):
   """Ask a model. Only a host that keeps nothing gets his words."""
   secret = os.environ.get(key["env"], "") if "env" in key else subprocess.run(["cat", os.path.expanduser(key["file"])] if "file" in key else ["sh", "-c", key["run"]] if "run" in key else ["security", "find-generic-password", "-w", "-s", key.get("keychain", "")], capture_output=True, text=True).stdout
-  if not secret.strip(): raise NoKey("no key of OpenRouter stands here: /login openrouter" + ", or turn on kits.dictation.local, by which this Mac hears you" * (sys.platform == "darwin"))
+  own = ", or turn on kits.dictation.local, by which this Mac hears you" * (sys.platform == "darwin")
+  if not secret.strip(): raise Refused("no key of OpenRouter stands here: /login openrouter" + own)
   data = json.dumps({**body, "provider": {"data_collection": "deny"}}).encode()
-  with urllib.request.urlopen(urllib.request.Request(settings["url"] + path, data, {"Authorization": "Bearer " + secret.strip(), "Content-Type": "application/json"}), timeout=30) as got: told = json.load(got)
+  try:
+    with urllib.request.urlopen(urllib.request.Request(settings["url"] + path, data, {"Authorization": "Bearer " + secret.strip(), "Content-Type": "application/json"}), timeout=30) as got: told = json.load(got)
+  except urllib.error.HTTPError as why:
+    with contextlib.suppress(ValueError, KeyError, TypeError): why.msg = json.load(why)["error"]["message"][:200].rstrip(".")
+    if why.code not in (401, 402, 403) or "Retry-After" in why.headers: raise  # OpenRouter holds back a part of a small credit for what still runs, and lets go of it by itself
+    raise Refused(f"OpenRouter refuses ({why.code}): {why.msg}. {'Add credit at openrouter.ai/settings/credits' if why.code == 402 else '/login openrouter'}{own}") from why
   with (HOME / "paid.jsonl").open("a") as file: file.write(json.dumps({"at": time.time(), "model": body["model"], "usd": (told.get("usage") or {}).get("cost")}) + "\n")
   return told
 
@@ -65,8 +70,7 @@ class Local:
     with self.lock:
       if self.rest: self.rest.cancel()
       if not self.child or self.child.poll() is not None: self.begins(tell)
-      self.child.stdin.write(json.dumps(words) + "\n")
-      self.child.stdin.flush()
+      print(json.dumps(words), file=self.child.stdin, flush=True)
       try: return self.line()["text"]
       finally:
         self.rest = threading.Timer(600, self.child.terminate)
@@ -77,12 +81,14 @@ class Ear:
   """A recorder that is ready before he speaks: its start takes a third of a second."""
   def __init__(self): self.child = subprocess.Popen([sys.executable, "-B", HERE / "ear.py"], stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
   def hears(self, sound):
-    if self.child.poll() is None: self.child.stdin.write(f"{sound}\n"); self.child.stdin.flush()
+    if self.child.poll() is not None: self.__init__()  # it ended before he mended why
+    print(sound, file=self.child.stdin, flush=True)
   def fault(self): return self.child.stderr.read().strip()[-200:] if (self.child.poll() or 0) > 0 else ""
 
 class Take:
   why, line, ear, alone = "", None, None, settings["local"]
-  asked = seen = came = begun = on = mark = guessing = over = lacks = since = 0  # came: when sound came last, or he let go
+  asked = seen = came = begun = on = mark = guessing = over = lacks = mute = since = 0  # came: when sound came last, or he let go
+  sure = 0, 0, ""  # of the open part, by its number: up to where a guess stands for good, and its words
   def __init__(self, line):
     self.name, self.told, self.parts, self.guesses, self.levels, self.loud, self.how = line["take"], line["n"], [], {}, [], [], line
     self.sound, self.on_, self.text = (HOME / f"{self.name}.{end}" for end in ("pcm", "on", "text"))
@@ -109,8 +115,8 @@ class Take:
   def step(self):
     """Read what came, cut a part at a pause, guess the open one, and tell the window what is new."""
     global ear
-    silent, stuck = self.silent(), not self.on and time.monotonic() - self.came > 3
-    if stuck and not silent:  # a recorder that waits for macOS holds the sound for ever
+    silent = self.silent()
+    if not silent and not self.on and time.monotonic() - self.came > 3:  # a recorder that waits for macOS holds the sound for ever
       silent = True
       if self.ear: self.ear.child.kill()
     if self.on:
@@ -122,6 +128,7 @@ class Take:
     with self.sound.open("rb") as file:
       file.seek(len(self.levels) * PIECE)
       while len(piece := file.read(PIECE)) == PIECE:
+        if len(self.levels) == self.since: self.why, self.mute = "", False  # he is heard, so why he was not is over
         self.levels.append(math.sqrt(sum(one * one for one in array.array("h", piece)) * 2 / PIECE) / 32768)
         self.came = time.monotonic()
         self.loud = heapq.nlargest(40, [*self.loud, self.levels[-1]])
@@ -129,11 +136,14 @@ class Take:
     pause = 10 if now - start < 500 else 4  # a part ends at half a second of quiet once it has 6 s, and after 25 s at any short one
     if now > start and (ended or self.mark and self.on): self.cut(start, now)
     elif now - start > 120 and max(self.levels[now - pause:]) < self.quiet(): self.cut(start, now - pause // 2)
-    elif now - self.seen >= 10 and settings["live"] and not self.guessing and self.spoken(start, now): self.seen, self.guessing = now, True; self.starts(self.guess, len(self.parts), start, now)
+    elif now - self.seen >= 20 and settings["live"] and not self.guessing and (self.alone or not self.mute) and self.spoken(self.seen, now):
+      _, at, _ = self.sure = self.sure if self.sure[0] == len(self.parts) and self.sure[1] else (len(self.parts), start, "")
+      ends = next((k for k in range(now - 4, at + 60, -1) if max(self.levels[k:k + 4]) < self.quiet()), 0)  # what he said before a breath is asked for once
+      self.seen, self.guessing = now, True; self.starts(self.guess, at, ends or now, ends)
     if self.mark and (self.on or ended): self.mark = False; self.cut(now, now, True)
     for self.begun, part in enumerate(self.parts[self.begun:], self.begun + 1):  # here alone: before its sound was read, a part of a take that goes on was silent, and its words were lost
       if part["text"] is None: self.starts(self.writes, self.begun - 1)
-    self.tell(ended, stuck)
+    self.tell(ended)
   def cut(self, start, to, mark=False):
     self.parts.append({"from": start, "to": to, "mark": mark, "text": "" if start == to else None})
     self.keep(self.parts[-1])
@@ -141,16 +151,16 @@ class Take:
     """The level under which nobody speaks here. The 40 loudest pieces tell how loud he is (88, a share of all 0: it sinks to that of the room)."""
     return max(0.002, self.loud[min(math.ceil(len(self.levels) / 10), len(self.loud)) - 1] * 0.15)
   def spoken(self, start, to): return sum(one > self.quiet() for one in self.levels[start:to]) > 1
-  def tell(self, ended, stuck):
+  def tell(self, ended):
     new, mark = [], False
     while self.told < len(self.parts) and self.parts[self.told]["text"] is not None and not mark:
       new, mark, self.told = [*new, self.parts[self.told]["text"]], self.parts[self.told]["mark"], self.told + 1
     self.over = ended and self.told == len(self.parts)
     heard = self.levels[self.since:]  # in this hold
     none = self.over and not any(heard)
-    if none: self.why = SILENT if heard else self.ear and self.ear.fault() or (STUCK if stuck else LATE)
+    if none: self.why = SILENT if heard else self.ear and self.ear.fault() or self.why or LATE
     deaf = self.on and len(heard) > 12 and not any(heard[-12:])
-    line = {"take": self.name, "n": self.told, "new": " ".join(filter(None, new)), "rest": "" if mark else " ".join(filter(None, (self.guesses.get(n) for n in range(self.told, len(self.parts) + 1)))), "mark": mark, "over": self.over, "none": none, "lacks": self.lacks,
+    line = {"take": self.name, "n": self.told, "new": " ".join(filter(None, new)), "rest": "" if mark else " ".join(filter(None, (self.guesses.get(n) for n in range(self.told, len(self.parts) + 1)))), "mark": mark, "over": self.over, "none": none, "lacks": self.lacks, "shut": bool(self.on and not heard and self.ear and self.ear.child.poll()),
       "why": SILENT if deaf else self.why, "long": len(self.levels) // 20, "bars": "".join("▁▂▃▄▅▆▇█"[min(int(one * 60), 7)] for one in heard[-8:]) if self.on else ""}
     if line != self.line: self.line = line; print(json.dumps(line), flush=True)
 
@@ -162,11 +172,12 @@ class Take:
     if self.alone: return respelled(local.ask(self.waits, sound=base64.b64encode(pcm).decode(), **{"terms": known} if known and model == settings["hearing"] else {}))  # a glossary doubles its time, so a guess goes without
     with wave.open(made := io.BytesIO(), "wb") as file: file.setparams((1, 2, 16000, 0, "NONE", "")); file.writeframes(pcm)
     body = {"model": model, "input_audio": {"data": base64.b64encode(made.getvalue()).decode(), "format": "wav"}}
-    if known: body.update(keyterms=known, prompt="\n".join([*(text for _, text in self.how["said"]), self.before(start)])[-1500:].strip())  # with no voice in it, a model writes these as his words
-    try: got = post(self.how["key"], "/audio/transcriptions", **body)
+    if known: body.update(keyterms=known, prompt="\n".join([*(text for _, text in self.how["said"]), self.before(start)])[-1500:].strip())  # with no voice in it a model writes these as his words. The sound goes all the same: a whisper has none either
+    asks = lambda **more: post(self.how["key"], "/audio/transcriptions", **{**body, **more})
+    try: got = asks()
     except urllib.error.HTTPError as why:
       if why.code != 400 or not known: raise
-      got = post(self.how["key"], "/audio/transcriptions", **{**body, "keyterms": [one for one in known if len(one) <= 30][:100]})  # some refuse a glossary by its size
+      got = asks(keyterms=[one for one in known if len(one) <= 30][:100])  # some refuse a glossary by its size
     return respelled(got.get("text"))
   def spells(self, text): return terms.respell(text, self.how["folder"], settings["words"], self.names())
   def names(self): return terms.terms(self.how["said"], self.how["folder"], settings["words"])
@@ -185,29 +196,36 @@ class Take:
     got = post(self.how["key"], "/chat/completions", model=settings["translator"], temperature=0, max_tokens=200 + len(said), reasoning={"effort": "minimal", "exclude": True}, messages=[{"role": "system", "content": rules}, {"role": "user", "content": said}])
     text = (got["choices"][0]["message"]["content"] or "").strip()
     return text if 0 < len(text) < 2 * len(said) + 80 else said  # it said nothing, or it answered him
-  def guess(self, n, start, now):
-    try: self.guesses[n] = self.spells(self.translates(self.hears(settings["live"], start, now), start))
-    except Exception as why: self.fails(why)
+  def guess(self, at, to, ends):
+    """The words as he speaks them. Only the exact ones are translated, once."""
+    n, _, said = self.sure
+    try:
+      self.guesses[n] = said = f"{said} {self.hears(settings['live'], at, to)}".strip()
+      if ends: self.sure = n, to, said
+      if not self.alone: self.why = ""
+    except Exception as why: self.fails(why); self.mute = isinstance(why, Refused)
     self.guessing = False
   def waits(self, why): self.why = f"your words are kept: {why}"
   def fails(self, why):
-    self.alone = self.alone or not hasattr(why, "code") and local.stands()  # with no key or no network this Mac takes over, for this take
-    self.lacks = isinstance(why, NoKey) and not self.alone
-    self.why = str(why) if self.lacks else f"your words are kept, and it tries again: {str(getattr(why, 'reason', why))[:120]}" + (f" ({why.code})" if hasattr(why, "code") else "")
+    code = getattr(why, "code", 0)
+    if not self.alone and not code and local.stands(): self.alone, self.odd = True, f"this Mac wrote it: {why}" * bool(why.__cause__)  # with no key, no credit or no network it takes over, for this take
+    self.why = str(why) if isinstance(why, Refused) and not self.alone else f"your words are kept, and it tries again: {str(getattr(why, 'reason', why))[:120]}" + f" ({code})" * bool(code)
   def writes(self, n):
     """The exact words of a part. It tries for as long as this program lives, and a model that stays busy gives its place to the fast one."""
     part, said = self.parts[n], None
     for turn in range(1 << 30):
+      if self.lacks: return  # /dictate back asks again
       try:
-        if said is None: said = self.hears(settings["live"] if turn > 2 and settings["live"] else settings["hearing"], part["from"], part["to"])
+        if said is None: said = self.hears(turn > 2 and settings["live"] or settings["hearing"], part["from"], part["to"])
         text = self.spells(self.translates(said, part["from"]))  # he mends what he reads, so what he taught holds for a translation too
         self.keep({"part": n, "text": text})
-        part["text"], self.why, self.lacks = text, self.odd, False
+        part["text"], self.why = text, self.odd
         return
       except Exception as why:
         if getattr(why, "code", 0) == 400: said = ""  # it refuses this sound for good, and what he says next must not wait behind it
         self.fails(why)
-      time.sleep(min(2 ** turn / 2, 15))
+        self.lacks = isinstance(why, Refused) and not self.alone
+        time.sleep(max(min(2 ** turn / 2, 15), float((getattr(why, "headers", None) or {}).get("Retry-After", 0))))
 
 local = Local()
 
@@ -223,7 +241,7 @@ def main():
     except queue.Empty: line = {}
     if line is None: return  # the window is gone, and the next one has 10 s to go on
     if line and not (take and take.name == line["take"]):
-      if take: take.on_.unlink(True)
+      for one in [take.on_, *[take.sound, take.text] * (take.how["on"] == "bar")] if take else []: one.unlink(True)  # a space that he typed leaves no sound
       take = Take(line) if line["take"] else None
     if line and take: take.follows(line)
     if take: take.step()

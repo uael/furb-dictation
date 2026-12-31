@@ -1,6 +1,6 @@
 title = "Dictation"
 about = "Hold the space bar and speak your message. You can also type /dictate, and you choose the language. It needs an OpenRouter account, or a Mac with Apple silicon."
-size = { tokens = 19400, why = "it hears by OpenRouter, and by this Mac alone in Swift. He picks his language in the middle of a sentence, and teaches it a word that he mended. Its page for people counts too" }
+size = { tokens = 21500, why = "it hears by OpenRouter, and by this Mac alone in Swift" }
 
 [settings.language]
 title = "Written language"
@@ -12,7 +12,7 @@ about = "The language that your words are written in, whichever you speak. Empty
 title = "On this Mac only"
 type = "yes or no"
 default = false
-about = "Hear you on this Mac alone, with no key and no network: Whisper writes the words and macOS translates them. The first time it builds its program and gets 632 MB. From then on it steps in by itself when no key or no network is there. It keeps hesitations, which the models of OpenRouter take out"
+about = "Hear you on this Mac alone, with no key and no network: Whisper writes the words and macOS translates them. The first time it builds its program and gets 632 MB. From then on it steps in by itself when no key or no network is there. It keeps hesitations"
 
 [settings.words]
 title = "Your own words"

@@ -36,15 +36,16 @@ class Linux:
   def hears(self): return self.child.poll() is None
   def end(self): self.child.terminate(); self.child.wait()
 
-def wanted(path):
-  try: return time.time() - os.stat(path).st_mtime < 10
+def wanted(sound):
+  try: return time.time() - os.stat(sound[:-3] + "on").st_mtime < 10
   except FileNotFoundError: return False
 
 if __name__ == "__main__":
+  if "OPENS" in os.environ: sys.exit("this page shows another machine: press 🎤 under it to speak")
   one = Mac() if sys.platform == "darwin" else Linux()
-  if path := sys.stdin.readline().strip():
+  if wanted(path := sys.stdin.readline().strip()):
     with open(path, "ab", 0) as file:
       fcntl.flock(file, fcntl.LOCK_EX)
       one.begin(file)
-      while wanted(path[:-3] + "on") and one.hears(): time.sleep(0.03)
+      while wanted(path) and one.hears(): time.sleep(0.03)
       one.end()
