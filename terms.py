@@ -1,4 +1,4 @@
-"""terms: the names that a speech model cannot guess, for its glossary, and the right spelling of what it wrote. They come from the words that the person taught, from the glossaries of his rules and skills, from the talk, and from the files of the project."""
+"""terms: the names that a speech model cannot guess, for its glossary, and the right spelling of what it wrote."""
 import functools, glob, os, re, subprocess
 
 ENDS = ("s", ""), ("es", ""), ("ies", "y"), ("ed", ""), ("ed", "e"), ("ing", ""), ("ing", "e"), ("er", ""), ("er", "e"), ("est", ""), ("ier", "y"), ("ly", "")
