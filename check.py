@@ -18,7 +18,7 @@ class Mac:
       self.at = int((time.time() - os.stat(since).st_mtime) * 20) * 1600  # a mouth speaks on while nobody hears it
     self.file.write((self.sound[self.at:self.at + 1600] + b"\\3\\0\\xfd\\xff" * 400)[:1600])
     self.at += 1600
-    time.sleep(0.02)  # and 0.03 until ear.py asks again
+    time.sleep(0.02)
     return True
   def end(self): pass
 Linux = Mac
@@ -50,7 +50,8 @@ class Models(http.server.BaseHTTPRequestHandler):
     asked, on = json.loads(self.rfile.read(int(self.headers["Content-Length"]))), self.server
     if on.off: return self.connection.close()
     on.asked.append(self.path)
-    if self.path == "/mac": got = {"text": written(base64.b64decode(asked["sound"])) if "sound" in asked else turned(asked["text"])}
+    if self.path == "/mac" and "text" in asked and getattr(on, "lacks", 0): got = {"fault": "it takes macOS 26"}
+    elif self.path == "/mac": got = {"text": written(base64.b64decode(asked["sound"])) if "sound" in asked else turned(asked["text"])}
     elif "messages" in asked:
       how, text = (one["content"] for one in asked["messages"])
       got = {"choices": [{"message": {"content": turned(text) if "in English" in how else text}}]}
@@ -58,7 +59,7 @@ class Models(http.server.BaseHTTPRequestHandler):
       if asked["model"] == "exact": time.sleep(on.slow)
       got = {"text": written(base64.b64decode(asked["input_audio"]["data"])[44:]).replace("neuf", "zorbex" if "zorbex" in asked.get("keyterms", []) else "sorbet")}
     body = json.dumps({**got, "usage": {"cost": 0.1}}).encode()
-    with contextlib.suppress(OSError):  # a kill took who asked
+    with contextlib.suppress(OSError):
       self.send_response(200)
       self.end_headers()
       self.wfile.write(body)
@@ -85,7 +86,7 @@ class Desk(play.World):
   def repeats(self, up, wait=0.3):
     """The bar is down: it repeats after 0.3 s, and a busy window hears two at once."""
     while True:
-      with contextlib.suppress(OSError): self.face.put(" " * (1 + (wait < 0.3)))  # his window died
+      with contextlib.suppress(OSError): self.face.put(" " * (1 + (wait < 0.3)))
       if up.wait(wait): return
       wait = 0.05
   def signs(self, text, wait, up=False):
@@ -158,7 +159,7 @@ see/8 as you speak
 see/20 zorbex
 models slow 60
 says trois quatre cinq six sept huit trois
-see/20 huit trois
+see/20 huit trois   esc drops it
 holds/20 tail -1 ../h/dictation/*.text | grep null
 says trois un cinq . sept un deux un
 kill window
@@ -211,6 +212,17 @@ window 1
 takes quatre cinq six
 up
 py {*w.models.asked} == {"/mac"}""", ("and local.stands()", "and False")),
+  "untold": ("""dictation window 9 | Where this Mac cannot translate, his words stand as he spoke them, and he reads why
+py w.env.pop("OPENROUTER_API_KEY")
+models lacks 1
+opens
+set kits.dictation.local true
+window 1
+says/8 un deux trois .
+down
+see/20 un deux trois
+see/20 as you spoke them
+up""", ("except OSError as why:  # a Mac", "except KeyError as why:  # a Mac")),
   "tongue": ("""dictation window 9 | A press on the language in the foot opens a list of them, and what he says right now stands in the one that he takes
 opens
 says/6 un deux . trois . quatre
@@ -267,37 +279,37 @@ holds grep 'threeish: three' ../h/furb.toml
 says trois quatre
 tap
 see/20 threeish four""", (">= 0.6", ">= 2")),
-  "shut": ("""dictation window 9 | A microphone that does not open, or not in time, ends the take by itself in the middle of a draft, and he reads why
+  "shut": ("""dictation window 9 | All that he says from the red dot on stands there. A microphone that does not open, or not in time, says so and ends the take by itself, in the middle of a draft
 opens
 type before after
 key left left left left left left
 holds touch ../mouth.shut
 down
-wait 1.2
+see/3 wait for the red dot
 up
 see/20 the microphone did not open
 gone/3 esc drops it
 see before after
-holds rm ../mouth.shut
-says un deux trois
 down
-see/20 before one two three after""", ("- self.came > 3", "- self.came > 99")),
-  "lost": ("""dictation long 9 | A terminal loses the release of the bar: the next sign that he types ends the take, and his message goes
-opens
-takes un deux trois
-see let go to end
-py w.bar.set()
-type x
-gone/1 let go to end
-see/20 one two three""", ("ends()  # the bar went up unseen", "pass  #")),
-  "phone": ("""dictation long 9 | Somebody types from a phone, whose keyboard tells no release and repeats nothing: a space is a space however long he waits after it, and no microphone opens
+see/3 wait for the red dot
+holds rm ../mouth.shut
+gone/9 wait for the red dot
+says un deux trois .
+see/20 before one two three after
+models slow 4
+up
+holds touch ../mouth.shut
+down
+see/3 wait for the red dot
+up
+see/20 the microphone did not open
+see before one two three after""", ("- self.came > 3", "- self.came > 99")),
+  "turn": ("""dictation long 9 | A terminal that tells no release, as that of a phone: a space is a space however long he waits after it, one press of ctrl+space starts, the next one ends, and what he types on stands after his words
 another
 py w.signs("a  b   c ", 0.35)
 see a b c
 wait 4
-holds ! ls ../h/dictation/*.pcm""", ("0.14 *", "9 *")),
-  "turn": ("""dictation long 9 | A terminal that tells no release: one press starts, the next one ends, and what he types on stands after his words
-another
+holds ! ls ../h/dictation/*.pcm
 says/8 un deux trois .
 tap
 see/20 one two three
@@ -306,11 +318,6 @@ tap
 gone/20 esc drops it
 type  and more
 see and more""", ('name == "ctrl+space"', 'name == "ctrl+q"')),
-  "crash": ("""dictation long 9 | The program dies while he speaks: the window starts it again, and the words come
-opens
-takes un deux trois
-holds pkill -9 -f $FURB_HOME/kits/dictation/hear.py
-see/30 one two three one two three one two three""", ("    h.ear = None\n", "    pass\n")),
   "offline": ("""dictation long 9 | No network: the foot says that his words are kept, and they come once it is back
 opens
 models off true
@@ -322,13 +329,7 @@ wait 2
 models off false
 see/40 one two
 gone/40 esc drops it""", ("""(f" ({why.code})" if hasattr(why, "code") else "")""", """f" ({why.code})" * hasattr(why, "code")""")),
-  "mute": ("""dictation long 9 | A microphone that gives only silence is told while he speaks, and nothing is asked for it
-opens
-py (w.at / "mouth").write_bytes(bytes(1600000))
-down
-see/20 the microphone gives only silence
-py not w.models.asked""", ("deaf = self.on and", "deaf = False and")),
-  "noise": ("""dictation long 9 | He holds the bar and says nothing, in a room that is not quite still: nothing is asked, and what stood in the input stands there
+  "noise": ("""dictation long 9 | He holds the bar and says nothing, in a room that is not quite still: nothing is asked, and what stood in the input stands there. A microphone that gives only silence is told while he speaks
 opens
 type before
 says/20 .
@@ -338,8 +339,11 @@ wait 5
 up
 gone/20 esc drops it
 see before
+py (w.at / "mouth").write_bytes(bytes(1600000))
+down
+see/20 the microphone gives only silence
 py not w.models.asked""", ("in self.levels[start:to]) > 1", "in self.levels[start:to]) > -1")),
-  "drops": ("""dictation long 9 | esc drops what he says, and /dictate back brings it back
+  "drops": ("""dictation long 9 | esc drops what he says, and /dictate back brings it back. Where the release of the bar is lost, his next sign ends the take. What he says into his phone comes as files, whose words stand there too, one after the other. Each request that he pays is one line with its model and its price
 opens
 takes un deux trois
 up
@@ -347,24 +351,37 @@ key esc
 see /dictate back brings it back
 gone one two three
 send /dictate back
-see/20 one two three""", ("  lays(d.sent)\n", "  d.take = d.on = ''\n")),
-  "pays": ("""dictation long 9 | Each request that he pays is one line with its model and its price
-opens
-takes un deux trois
-up
-see esc drops it
+see/20 one two three
 gone/20 esc drops it
-py (rows := [json.loads(row) for row in (w.home / "dictation/paid.jsonl").open()]) and len(rows) == len(w.models.asked) and {row["model"] for row in rows} >= {"exact", "live"} and {row["usd"] for row in rows} == {0.1}""", ('"usd": (told.get("usage") or {}).get("cost")', '"usd": 0')),
-  "rests": ("""dictation long 9 | Where nobody ever dictated no program stands beside the window. The first hold brings it, and from then on it stands ready beside each window
+py [(w.folder / f"{n}.pcm").write_bytes(tones(said)) for n, said in enumerate(("quatre cinq", "six sept"))]
+holds (sleep 3; for n in 0 1; do echo "[\\"click\\", \\"orders /dictate $PWD/$n.pcm\\"]"; done; sleep 9) | furb page | grep 'four five six seven'
+py (rows := [json.loads(row) for row in (w.home / "dictation/paid.jsonl").open()]) and len(rows) == len(w.models.asked) and {row["model"] for row in rows} >= {"exact", "live"} and {row["usd"] for row in rows} == {0.1}
+key ctrl+u
+takes un deux trois
+see let go to end
+py w.bar.set()
+type x
+gone/1 let go to end
+see/20 one two three""", ("  lays(d.sent)\n", "  d.take = d.on = ''\n")),
+  "rests": ("""dictation long 9 | Where nobody ever dictated no program stands beside the window. The first bar in an empty input brings it, and from then on it stands ready beside each window. One that dies while he speaks begins again, and the words come
 opens
 wait 2
 holds ! pgrep -f $FURB_HOME/kits/dictation/hear.py
+py w.face.put(" ")
+holds/9 pgrep -f $FURB_HOME/kits/dictation/hear.py
+key backspace
 takes un deux trois
+holds pkill -9 -f $FURB_HOME/kits/dictation/hear.py
+see/30 one two three one two three one two three
 up
 kill window
 open 120x40
 holds/9 pgrep -f $FURB_HOME/kits/dictation/hear.py""", ('d.take or me.notes.get("dictation.used")', "True")),
 }
+LAWS |= {name: (LAWS[of][0], fault) for name, of, *fault in (
+  ("brought", "drops", "    if d.take: return\n    words", "    words"), ("pays", "drops", '"usd": (told.get("usage") or {}).get("cost")', '"usd": 0'),
+  ("mute", "noise", "deaf = self.on and", "deaf = False and"), ("phone", "turn", "0.14 *", "9 *"),
+  ("lost", "drops", "ends()  # the bar went up unseen", "pass  #"), ("again", "shut", "self.levels[self.since:]", "self.levels"), ("opens", "shut", 'not line.get("bars")', "False"), ("ready", "rests", "own and not draft.text", "False"), ("crash", "rests", "    h.ear = None\n", "    pass\n"))}
 LAWS["begun"] = LAWS["views"][0].replace("window", "long", 1), ("else: self.parts.append(row)", "else: self.parts.append(row); self.begun += 1")
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 title = "Dictation"
-about = "Hold the space bar and speak: your words stand in the input as you say them, in the language that you choose."
-size = { tokens = 19000, why = "it hears by OpenRouter, and by this Mac alone in Swift. He picks his language in the middle of a sentence, and teaches it a word that he mended" }
+about = "Hold the space bar and speak your message. You can also type /dictate, and you choose the language. It needs an OpenRouter account, or a Mac with Apple silicon."
+size = { tokens = 19400, why = "it hears by OpenRouter, and by this Mac alone in Swift. He picks his language in the middle of a sentence, and teaches it a word that he mended. Its page for people counts too" }
 
 [settings.language]
 title = "Written language"
@@ -21,13 +21,13 @@ default = []
 about = """Each with what is heard in its place, such as ["kubectl: cubectl, cube cuttle", "furb: firm"]"""
 
 [settings.hearing]
-title = "Model that hears you"
+title = "Model for the final words"
 type = "text"
 default = "elevenlabs/scribe-v2"
 about = "The model of OpenRouter that writes the exact words"
 
 [settings.live]
-title = "Live transcription model"
+title = "Model for the words while you speak"
 type = "text"
 default = "microsoft/mai-transcribe-2.5"
 about = "The fast one that guesses while you speak. Empty shows no words before a pause"
@@ -39,7 +39,7 @@ default = "google/gemini-3.5-flash-lite"
 about = "The model that writes the words as you would have typed them. Empty leaves them as spoken"
 
 [settings.url]
-title = "Service"
+title = "Address of the service"
 type = "text"
 default = "https://openrouter.ai/api/v1"
 about = "Where these models answer, as OpenRouter does"

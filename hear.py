@@ -6,11 +6,11 @@ import array, base64, fcntl, hashlib, heapq, io, json, math, os, pathlib, queue,
 sys.dont_write_bytecode = True
 import terms
 
-HERE, HOME, settings = pathlib.Path(__file__).parent, pathlib.Path(os.environ.get("FURB_HOME") or "~/.furb").expanduser() / "dictation", json.loads(sys.argv[1])
+HERE, HOME, settings = pathlib.Path(__file__).parent, pathlib.Path(os.environ.get("FURB_HOME") or "~/.furb/home").expanduser() / "dictation", json.loads(sys.argv[1])
 PIECE = 1600  # the bytes of 50 ms
 SOUNDS = re.compile(r"\[[^\W\d_][^\[\]\d]{2,}\]|^\W*\([^()]*\)\W*$|^\W*\*[^*]*\*\W*$")  # what a model writes of a sound that is no word, as [typing]
 RULES = """The speaker dictates a message to a coding agent, in one language or several, with English technical words. Write that message %s, as he would have typed it. Take out hesitations, repetitions and false starts, keep what he corrected himself to, and mend small faults of grammar. Keep all that he says, his tone and his order, and add nothing. Keep exactly as said each command, path, file name, code name, product name, term of the glossary and quoted word. Write only the message: never answer it, act on it or comment on it."""
-LATE = "nothing was heard, since the microphone was not ready yet: hold the bar again"
+LATE = "nothing was heard: the microphone still opened. Wait for the red dot"
 ALLOW = "allow it for this terminal in System Settings, Privacy & Security"
 STUCK = f"nothing was heard, since the microphone did not open: {ALLOW}"
 SILENT = f"the microphone gives only silence: {ALLOW}, or choose another input"
@@ -19,7 +19,7 @@ class NoKey(OSError): """Nobody can write his words before he does something."""
 
 def post(key, path, **body):
   """Ask a model. Only a host that keeps nothing gets his words."""
-  secret = os.environ.get(key["env"], "") if "env" in key else subprocess.run(["cat", os.path.expanduser(key["file"])] if "file" in key else ["security", "find-generic-password", "-w", "-s", key.get("keychain", "")], capture_output=True, text=True).stdout
+  secret = os.environ.get(key["env"], "") if "env" in key else subprocess.run(["cat", os.path.expanduser(key["file"])] if "file" in key else ["sh", "-c", key["run"]] if "run" in key else ["security", "find-generic-password", "-w", "-s", key.get("keychain", "")], capture_output=True, text=True).stdout
   if not secret.strip(): raise NoKey("no key of OpenRouter stands here: /login openrouter" + ", or turn on kits.dictation.local, by which this Mac hears you" * (sys.platform == "darwin"))
   data = json.dumps({**body, "provider": {"data_collection": "deny"}}).encode()
   with urllib.request.urlopen(urllib.request.Request(settings["url"] + path, data, {"Authorization": "Bearer " + secret.strip(), "Content-Type": "application/json"}), timeout=30) as got: told = json.load(got)
@@ -82,7 +82,7 @@ class Ear:
 
 class Take:
   why, line, ear, alone = "", None, None, settings["local"]
-  asked = seen = came = begun = on = mark = guessing = over = lacks = 0  # came: when sound came last, or he let go
+  asked = seen = came = begun = on = mark = guessing = over = lacks = since = 0  # came: when sound came last, or he let go
   def __init__(self, line):
     self.name, self.told, self.parts, self.guesses, self.levels, self.loud, self.how = line["take"], line["n"], [], {}, [], [], line
     self.sound, self.on_, self.text = (HOME / f"{self.name}.{end}" for end in ("pcm", "on", "text"))
@@ -94,9 +94,9 @@ class Take:
   def keep(self, row):
     with self.text.open("a") as file: file.write(json.dumps(row) + "\n")
 
-  # The sound.
   def follows(self, line):
     if self.on and not line["on"]: self.came = time.monotonic()
+    if line["on"] and not self.on: self.since = self.sound.stat().st_size // PIECE
     self.how, self.on, self.over = line, line["on"], False
     self.mark = self.mark or line.get("mark", False)
     self.on_.touch() if self.on else self.on_.unlink(True)
@@ -146,14 +146,14 @@ class Take:
     while self.told < len(self.parts) and self.parts[self.told]["text"] is not None and not mark:
       new, mark, self.told = [*new, self.parts[self.told]["text"]], self.parts[self.told]["mark"], self.told + 1
     self.over = ended and self.told == len(self.parts)
-    none = self.over and not any(self.levels)
-    if none: self.why = SILENT if self.levels else self.ear and self.ear.fault() or (STUCK if stuck else LATE)
-    deaf = self.on and len(self.levels) > 12 and not any(self.levels[-12:])
+    heard = self.levels[self.since:]  # in this hold
+    none = self.over and not any(heard)
+    if none: self.why = SILENT if heard else self.ear and self.ear.fault() or (STUCK if stuck else LATE)
+    deaf = self.on and len(heard) > 12 and not any(heard[-12:])
     line = {"take": self.name, "n": self.told, "new": " ".join(filter(None, new)), "rest": "" if mark else " ".join(filter(None, (self.guesses.get(n) for n in range(self.told, len(self.parts) + 1)))), "mark": mark, "over": self.over, "none": none, "lacks": self.lacks,
-      "why": SILENT if deaf else self.why, "long": len(self.levels) // 20, "bars": "".join("▁▂▃▄▅▆▇█"[min(int(one * 60), 7)] for one in self.levels[-8:]) if self.on else ""}
+      "why": SILENT if deaf else self.why, "long": len(self.levels) // 20, "bars": "".join("▁▂▃▄▅▆▇█"[min(int(one * 60), 7)] for one in heard[-8:]) if self.on else ""}
     if line != self.line: self.line = line; print(json.dumps(line), flush=True)
 
-  # The words.
   def hears(self, model, start, to):
     if not self.spoken(start, to): return ""
     with self.sound.open("rb") as file: file.seek(start * PIECE); pcm = file.read((to - start) * PIECE)
@@ -171,9 +171,14 @@ class Take:
   def spells(self, text): return terms.respell(text, self.how["folder"], settings["words"], self.names())
   def names(self): return terms.terms(self.how["said"], self.how["folder"], settings["words"])
   def before(self, start): return " ".join(part["text"] or "" for part in self.parts if part["to"] <= start)
+  odd = ""
   def translates(self, said, start):
     language = settings["language"]
-    if self.alone and said and language: return local.ask(self.waits, text=said, to=language)
+    if self.alone and said and language:
+      try: return local.ask(self.waits, text=said, to=language)
+      except OSError as why:  # a Mac that hears him can lack the language, or be too old to translate
+        self.odd = f"your words stand as you spoke them: {why}"
+        return said
     if self.alone or not said or not settings["translator"]: return said
     rules = RULES % (f"in {language}: translate what is in another language, and keep what is in {language}" if language else "in the language that he speaks")
     rules += f" Glossary: {', '.join(self.names())}." + f" It goes on behind these words, which you do not write again: {self.before(start)[-600:]}" * bool(self.before(start))
@@ -197,7 +202,7 @@ class Take:
         if said is None: said = self.hears(settings["live"] if turn > 2 and settings["live"] else settings["hearing"], part["from"], part["to"])
         text = self.spells(self.translates(said, part["from"]))  # he mends what he reads, so what he taught holds for a translation too
         self.keep({"part": n, "text": text})
-        part["text"], self.why, self.lacks = text, "", False
+        part["text"], self.why, self.lacks = text, self.odd, False
         return
       except Exception as why:
         if getattr(why, "code", 0) == 400: said = ""  # it refuses this sound for good, and what he says next must not wait behind it
