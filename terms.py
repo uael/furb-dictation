@@ -32,10 +32,10 @@ def glossary(folder):
   return found
 @functools.lru_cache(None)
 def files(folder):
-  """The names in this folder that nobody finds in a dictionary."""
+  """The names here that no dictionary has."""
   got = subprocess.run(["git", "-C", folder, "ls-files"], capture_output=True, text=True, errors="replace").stdout.splitlines()[:20000]
   names = {part.split(".")[0] for path in got for part in path.split("/")[-2:]}
-  return sorted((one for one in names if 3 < len(one) < 30 and COINED.fullmatch(one) and not all(map(english, one.split("-")))), key=len)[:60]
+  return sorted((one for one in names if 3 < len(one) < 30 and COINED.fullmatch(one) and not (dictionary() and all(map(english, one.split("-"))))), key=len)[:60]
 def taught(words): return {term.strip(): forms.split(",") for term, _, forms in (one.partition(":") for one in words)}
 
 def terms(said, folder, words):

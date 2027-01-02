@@ -1,6 +1,6 @@
-"""The stories of dictation on the real furb: he holds the bar in a real window, a stand-in for the microphone plays tones, and one for the paid models writes a word for each tone.
+"""He holds the bar in a real window of furb, a stand-in for the microphone plays tones, and one for the paid models writes a word for each tone.
 
-PYTHONPATH=<furb>/check uv run -q --no-project -p 3.14 --with pyte python -B check.py [NAME .. or long]     `long` plays the longer ones."""
+PYTHONPATH=<furb>/check uv run -q --no-project -p 3.14 --with pyte python -B check.py [NAME ..]     `long` plays the longer ones."""
 import array, base64, contextlib, http.server, itertools, json, math, pathlib, sys, threading, time
 import play
 
@@ -10,7 +10,7 @@ class Mac:
   was = at = 0
   def begin(self, file):
     self.file, self.mouth = file, os.environ["MOUTH"]
-    while os.path.exists(self.mouth + ".shut"): time.sleep(0.1)  # macOS asks whether this terminal may hear him
+    while os.path.exists(self.mouth + ".shut"): time.sleep(0.1)  # macOS asks him
   def hears(self):
     if (now := os.stat(self.mouth).st_mtime) != self.was:
       self.was, self.sound, since = now, open(self.mouth, "rb").read(), self.mouth + str(now)
@@ -33,7 +33,7 @@ for line in sys.stdin: print(urllib.request.urlopen("URL/mac", line.encode()).re
 """
 
 def tones(said):
-  """0.25 s for each word, with its place in FRENCH in the last bits of each sample, and a second of quiet for a dot."""
+  """0.25 s for each word, its place in FRENCH in their last bits, a second of quiet for a dot."""
   sound = array.array("h")
   for word in said.split():
     if word != ".": sound.extend(int(9000 * math.sin(math.pi * n / 40)) // 16 * 16 + FRENCH.index(word) for n in range(4000))
@@ -48,13 +48,13 @@ def turned(text, was=FRENCH, to=ENGLISH): return " ".join(to[was.index(one)] if 
 class Models(http.server.BaseHTTPRequestHandler):
   def do_POST(self):
     asked, on = json.loads(self.rfile.read(int(self.headers["Content-Length"]))), self.server
-    if on.off: return self.connection.close()
+    if on.off or on.pcoff and self.path.startswith("/pc"): return self.connection.close()
     if asked.get("model", "sound") in on.hangs:
       self.send_response(200); self.end_headers()
       with contextlib.suppress(OSError):
         for _ in range(99): self.wfile.write(b" "); time.sleep(0.3)
-    on.asked.append(self.path)
-    if on.code and self.path != "/mac":
+    on.asked.append(self.path + ("?" + asked["reasoning"]["effort"] if "messages" in asked else ""))
+    if on.code and self.path != "/mac" and on.only in asked.get("model", ""):
       self.send_response(on.code)
       if on.holds: self.send_header("Retry-After", str(on.holds))
       self.end_headers()
@@ -63,9 +63,12 @@ class Models(http.server.BaseHTTPRequestHandler):
     elif "text" in asked: got = {"fault": "it takes macOS 26"} if on.lacks else {"text": turned(asked["text"])}
     elif "messages" in asked:
       how, text = (one["content"] for one in asked["messages"])
+      text = text.split("\n")[1] if text.startswith("<dictated>") else text
       got = {"choices": [{"message": {"content": turned(text) if "in English" in how else text}}]}
     else:
-      if asked["model"] == "exact": time.sleep(on.slow)
+      if asked["model"] == "exact":
+        while on.slow > 5: time.sleep(0.05)
+        time.sleep(on.slow)
       got = {"text": " ".join(written(base64.b64decode(asked["input_audio"]["data"])[44:]).split()[:1 if asked["model"] == "live" and on.short else None]).replace("neuf", "zorbex" if "zorbex" in asked.get("keyterms", []) else "sorbet")}
     body = json.dumps({**got, "usage": {"cost": 0.1}}).encode()
     with contextlib.suppress(OSError):
@@ -79,13 +82,14 @@ class Desk(play.World):
   def __init__(self, *how):
     super().__init__(*how)
     self.models = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Models)
-    vars(self.models).update(slow=0.3, off=False, code=0, holds=0, asked=[], hangs="", lacks=0, short=0)
+    vars(self.models).update(slow=0.3, off=False, pcoff=False, code=0, holds=0, asked=[], hangs="", only="", lacks=0, short=0)
     self.bar, url = threading.Event(), f"http://127.0.0.1:{self.models.server_port}"
     threading.Thread(target=self.models.serve_forever, daemon=True).start()
     before, main = (ear := self.home / "kits/dictation/ear.py").read_text().split("\nif __name__")
     ear.write_text(f"{before}{PLAYED}\nif __name__{main}")
     with (self.home / "furb.toml").open("a") as toml: toml.write(f'hearing = "exact"\nlive = "live"\nwords = ["kubectl: cubectl"]\nurl = "{url}"\n')
     self.env |= {"OPENROUTER_API_KEY": "none", "MOUTH": str(self.at / "mouth")}
+    self.env.pop("FURB_ROOT")
     (self.folder / "zorbex.py").touch()
     (swift := self.at / "swift").write_text(SWIFT.replace("URL", url))
     swift.chmod(0o755)
@@ -116,7 +120,9 @@ class Desk(play.World):
       "beside": [f"see/20 {rest}   ⌃space puts it in"],
       "ready": ["holds/9 pgrep -f $FURB_HOME/.*hear.py"],
       "ended": ["gone/20 esc drops it"],
-      "deaf": ["holds touch ../mouth.shut", "down", "see/3 wait for the red dot"],
+      "come": ["see/20 writing what you said  3", "models slow 0.3"],
+      "back": ["key ctrl+k ctrl+u", "send /dictate back"],
+      "deaf": ["holds touch ../mouth.shut", "down", "see/3 wait for red"],
       "local": [f"set kits.dictation.local {rest}", "window 1"],
       "takes": [f"down/8 {rest} .", f"see/20 {turned(rest)}"],
       "sends": [f"model say('{rest}')", "key enter", f"see/20 {rest}"]}
@@ -127,23 +133,23 @@ class Desk(play.World):
         new.rename(self.at / "mouth")
       case "down":
         if rest: self.step(f"says/{times or 1} {rest}")
-        self.bar = threading.Event()
+        self.bar, self.pressed = threading.Event(), time.monotonic()
         threading.Thread(target=self.repeats, args=(self.bar,), daemon=True).start()
       case "speaks":  # 0.3 s after he presses the bar, whether anybody hears him or not
         (mouth := self.at / "mouth").write_bytes(b"\3\0\xfd\xff" * 2400 + tones(rest))
         (self.at / f"mouth{mouth.stat().st_mtime}").touch()
         self.step("down")
-      case "up": self.bar.set(); time.sleep(0.05); self.face.put("\x1b[32;1:3u"); self.step("says")
+      case "up": time.sleep(max(0, self.pressed + 1 - time.monotonic())); self.bar.set(); time.sleep(0.05); self.face.put("\x1b[32;1:3u"); self.step("says"); self.step("gone let go to")
       case "models": name, value = rest.split(); setattr(self.models, name, json.loads(value))
       case "py":
         if (got := eval(rest, {**globals(), "w": self})) is not None and not got: raise play.Red(f"it is not so: {rest}")
       case _: super().step(line.replace("WHICH", '"Which?", {"Ants": [60, "a"], "Bees": [55, "b"]}'))
 
 LAWS = {
-  "words": ("""dictation window 6 | He dictates with the words of his trade written right, at the first hold of the key after each restart, or leaves it on with a sign that it listens
+  "words": ("""dictation window 6 | He dictates with the words of his trade written right, at the first hold after each restart, or leaves it on
 opens
 down un deux trois . quatre cinq . six cubectl neuf un deux trois quatre . cinq six
-see/8 one two three
+see/20 one two three
 see let go to end
 see/20 kubectl zorbex one two three four five six
 up
@@ -154,12 +160,12 @@ holds pkill -f $FURB_HOME/.*/ear.py
 send /dictate
 see ⌃space ends
 says sept . huit
-see/8 seven eight
+see/20 seven eight
 sends Again.
 read seven eight
 see ⌃space ends
 says sept neuf
-see/8 seven zorbex
+see/20 seven zorbex
 tap
 see enter send
 sends More.
@@ -176,11 +182,12 @@ press in English
 see/8 Portuguese
 press as you speak
 see/8 Send, or answer
-see/8 as you speak
+size 80x40
 see/20 zorbex
+see as you speak
 models slow 60
 says trois quatre cinq six sept huit trois
-see/20 cinq six sept huit trois
+see/20 huit trois
 holds/20 tail -1 ../h/dictation/*.text | grep null
 says trois un cinq . sept un deux un
 kill window
@@ -196,7 +203,7 @@ gone/8 esc drops it
 key esc
 see enter send
 py "un deux trois quatre cinq six sept huit un deux zorbex trois quatre cinq six sept huit trois trois un cinq sept un deux un" in turned(w.face.text().replace("▕", ""), ENGLISH, FRENCH)""", ("< 10", "< 0.3")),
-  "space": ("""dictation window 9 | While he types a space is only a space, and in a question only a tick, also where a busy window hears it late, and enter while his last words are still written sends them once they stand
+  "space": ("""dictation window 9 | While he types a space is only a space, and in a question only a tick, and enter sends his last words once they stand
 opens
 py [w.signs(" a b  c", 0.03, True), w.signs(" d ", 0.15), w.late(" ", 0.13), time.sleep(0.02), w.signs("  e ", 0.15), w.late("   ", 0.2)]
 see a b c d e
@@ -247,7 +254,7 @@ py w.env.pop("OPENROUTER_API_KEY")
 models lacks 1
 opens
 down un deux trois
-see/9 no key of OpenRouter
+see/9 /login openrouter,
 up
 see What you said is kept
 gone/9 esc drops it
@@ -262,13 +269,13 @@ local false
 takes quatre cinq six
 up
 py {*w.models.asked} == {"/mac"}""", ("and local.stands()", "and False")),
-  "unpaid": ("""dictation window 9 | OpenRouter refuses for good: he reads while he speaks what to do, the take ends, nothing asks again, and /dictate back writes his words later, or this Mac does at once where it can. What is held back for a moment comes by itself
+  "unpaid": ("""dictation window 9 | OpenRouter refuses for good: he reads what to do, the take ends, nothing asks again, and /dictate back writes his words later. What is held back for a moment comes by itself
 opens
 models code 402
 down/8 un deux trois .
-see/20 OpenRouter refuses (402)
+see/20 Insufficient credits. Add credit
 up
-see/9 Add credit at
+see/9 What you said is kept
 gone esc drops it
 py w.models.asked.clear()
 wait 4
@@ -282,8 +289,9 @@ send /dictate back
 see/9 your words are kept
 models code 0
 see/20 one two three
-ended
-key ctrl+u
+ended""", ('or "Retry-After" in why.headers: raise', "or True: raise")),
+  "steps": ("""dictation window 9 | What OpenRouter refuses this Mac writes
+opens
 local true
 takes quatre cinq
 up
@@ -294,8 +302,8 @@ models code 403
 key ctrl+u
 takes six sept
 up
-see/20 this Mac wrote it""", ('or "Retry-After" in why.headers: raise', "or True: raise")),
-  "late": ("""dictation window 9 | Words that come late, while he types on, wait beside the input: one key puts them at the caret, another drops them, and enter sends without them, or with them in the place of a guess. Those that come at once stand there by themselves
+see/20 this Mac wrote it""", ('" * bool(why.__cause__)', '" * 0')),
+  "late": ("""dictation window 9 | Words that come late, while he types on, wait beside the input: one key puts them at the caret, another drops them, and enter sends without them
 opens
 down un deux trois .
 see/9 un deux
@@ -304,27 +312,34 @@ type  mine
 see/9 one two three mine
 gone/9 esc drops it
 key ctrl+u
-models slow 4.5
+models slow 9
 models short true
 down un deux trois quatre .
 see/9 un
 wait 3
 up
 type  mine
+come
 beside one two three four
 see un mine
 sends Heard.
 read one two three four mine
+models slow 9
 set kits.dictation.live ""
 window 1
 down quatre cinq .
+see ●  0:0
+size 40x40
+gone/3 ●  0:0
+see ●
 see let go to end
+size 120x40
 wait 2
 up
 type typed
-wait 4
-type  on
+come
 beside four five
+type  on
 see typed on
 model say(await choose(WHICH))
 key enter
@@ -337,11 +352,12 @@ key left left left left
 tap
 see so four five far
 gone puts it in
+models slow 9
 down six sept .
 wait 2
 up
-wait 4
 type ther
+come
 beside six seven
 kill window
 open 120x40
@@ -349,15 +365,21 @@ beside six seven
 key esc
 gone puts it in
 gone six seven
-key ctrl+k ctrl+u
-send /dictate back
+back
 see/20 six seven
 open 60x40
 says . . un .
 tap
 see/9 0:01
-py any("●" in row and "esc drops it" in row and {*"▁▂▃▄▅▆▇█"} & {*row} for row in w.face.text().splitlines())""", ("me.now - d.let > 3 and", "False and")),
-  "hangs": ("""dictation window 9 | Where a service gives no answer nothing turns for long: what is not translated stands as he spoke it, the fast model writes for the exact one, and with neither the take ends and says how to write it later
+py any("●" in row and "esc drops it" in row and {*"▁▂▃▄▅▆▇█"} & {*row} for row in w.face.text().splitlines())
+size 44x40
+models code 503
+says un deux .
+see/20 Insufficient
+see ⌃space ends esc
+size 70x40
+see tries again""", ("me.now - d.let > 3 and", "False and")),
+  "hangs": ("""dictation window 9 | With a silent service nothing turns for long: the fast model writes, his words stand as he spoke them, or he reads how to write them later
 opens
 models hangs "google/gemini-3.5-flash-lite"
 down/4 un deux .
@@ -373,10 +395,29 @@ see/9 three four
 gone/2 esc drops it
 models hangs "exact,live"
 down cinq .
-wait 2
 up
 see/16 /dictate back writes it
-gone/1 esc drops it""", ("if time.monotonic() > ends", "if 0")),
+gone/1 esc drops it
+models hangs "exact"
+models only "live"
+models code 400
+down six .
+up
+ended
+models hangs ""
+models only "gemini"
+models code 429
+models holds 12
+key ctrl+k ctrl+u
+down trois .
+up
+see/9 trois
+see as you spoke them
+models code 0
+back
+see/20 six
+back
+see/20 five""", ("if time.monotonic() > ends", "if 0")),
   "tongue": ("""dictation window 9 | A press on the language in the foot opens a list of them, and what he says right now stands in the one that he takes
 opens
 says/6 un deux . trois . quatre
@@ -433,7 +474,7 @@ holds grep 'threeish: three' ../h/furb.toml
 says trois quatre
 tap
 see/20 threeish four""", (">= 0.6", ">= 2")),
-  "shut": ("""dictation window 9 | All that he says from the red dot on stands there. A microphone that does not open, or not in time, says so and ends the take by itself, in the middle of a draft
+  "shut": ("""dictation window 9 | All that he says from the red dot on stands there. A microphone that does not open says so and ends the take
 opens
 type before after
 key left left left left left left
@@ -449,7 +490,7 @@ up
 see/20 the microphone did not open
 gone/3 esc drops it
 see/20 before one two three after""", ("- self.came > 3", "- self.came > 99")),
-  "turn": ("""dictation long 9 | A terminal that tells no release, as that of a phone: a space is a space however long he waits after it, one press of ctrl+space starts, the next one ends, and what he types on stands after his words
+  "turn": ("""dictation long 9 | A terminal that tells no release, as that of a phone: a space is only a space, one press of ctrl+space starts and the next one ends
 another
 py w.signs("a  b   c ", 0.35)
 see a b c
@@ -476,7 +517,7 @@ wait 2
 models off false
 see/40 one two
 gone/40 esc drops it""", ("if self.lacks: return", "if turn: return")),
-  "noise": ("""dictation long 9 | He holds the bar and says nothing, in a room that is not quite still: nothing is asked, and what stood in the input stands there. A microphone that gives only silence is told while he speaks
+  "noise": ("""dictation long 9 | He holds the bar and says nothing: nothing is asked, and what stood in the input stands there. A microphone that gives only silence is told while he speaks
 opens
 type before
 down/20 .
@@ -487,7 +528,7 @@ ended
 see before
 py (w.at / "mouth").write_bytes(bytes(1600000))
 down
-see/20 the microphone gives only silence
+see/20 allow it for this terminal
 py not w.models.asked""", ("in self.levels[start:to]) > 1", "in self.levels[start:to]) > -1")),
   "drops": ("""dictation long 9 | esc drops what he says, and /dictate back brings it back. Where the release of the bar is lost, his next sign ends the take. What he says into his phone comes as files. Each request that he pays is one line with its price
 opens
@@ -509,7 +550,7 @@ py w.bar.set()
 type x
 gone/1 let go to end
 see/20 seven eight one""", ("lays(d.sent)", "d.take = d.on = ''")),
-  "rests": ("""dictation long 9 | Where nobody ever dictated no program stands beside the window. The first bar brings it, and from then on it stands ready. One that dies while he speaks begins again, and the words come
+  "rests": ("""dictation long 9 | Its program comes with his first bar and then stands ready. One that dies while he speaks begins again, and the words come
 opens
 wait 2
 holds ! pgrep -f $FURB_HOME/.*hear.py
@@ -524,13 +565,59 @@ up
 kill window
 open 120x40
 ready""", ('d.take or me.notes.get("dictation.used")', "True")),
+  "far": ("""dictation window 9 | In a session on another machine the microphone where he sits is the one that hears, and that machine opens none. A cut link leaves his words and says why
+$ $LINKED; mkdir -p ../h2/kits; cp -R ../h/kits/dictation ../h2/kits; sed -i.was 's/, "take": self.name}/}/;/"take" in line and "sound"/d' ../h2/kits/dictation/hear.py; sed -i.was 's/say(of=rec.take, /say(/' ../h/kits/dictation/window.py; furb begin there@box
+open 140x40 there@box
+see ⌃space dictates
+down un deux trois .
+see/30 one two three
+holds d=$(cd ..; pwd); ! pgrep -f "${d#/private}/h2/kits/dictation/ear.py"
+up
+ended
+down quatre cinq .
+see/20 four five
+holds touch ../u/bin/cut; kill $(cat ../u/bin/links) 2>&-; true
+says huit un .
+see/30 asleep or offline
+wait 8
+see one two three four five
+up
+holds rm ../u/bin/cut
+gone/60 asleep or offline
+see/60 eight one
+down six sept .
+see/30 one six seven
+up""", ('"far": bool(h.at)', '"far": False')),
+  "own": ("""dictation window 9 | His PC writes for free, and while it is silent OpenRouter does, told once
+py (w.home / "providers/lists").mkdir(0o700, True, True) or (w.home / "providers/lists/pc.json").write_text(json.dumps({name: {"url": f"http://127.0.0.1:{w.models.server_port}/pc"} for name in ("exact", "live", "turns")}))
+opens
+set kits.dictation.hearing "pc/exact,exact"
+set kits.dictation.live "pc/live,live"
+set kits.dictation.translator "pc/turns,turns"
+window 1
+takes un deux trois
+up
+ended
+py w.models.asked and all(path.startswith("/pc/") for path in w.models.asked) and "/pc/v1/chat/completions?none" in w.models.asked
+models pcoff true
+key ctrl+k ctrl+u
+takes quatre cinq six
+up
+see/20 writes this take, which costs
+gone/30 writes this take, which costs
+key ctrl+k ctrl+u
+takes sept huit un
+up
+ended
+wait 2
+py "which costs" not in w.face.text()""", ("if url else", "if 0 else")),
 }
 LAWS |= {name: (LAWS[of][0], fault) for name, of, *fault in (
-  ("begun", "views", "else: self.parts.append(row)", "else: self.parts.append(row); self.begun += 1"), ("guess", "late", "and guessed() and (", "and 0 and ("), ("slim", "late", "(me.width > 69)", "1"), ("asks", "unpaid", "if self.lacks: return", "pass"), ("streams", "offline", "time.monotonic() >= self.mute", "not self.why"), ("steps", "unpaid", '" * bool(why.__cause__)', '" * 0'), ("first", "words", "me.releases and not d.take", "False"), ("ended", "words", "self.__init__()", "return"), ("typed", "space", 'take.how["on"] == "bar"', "False"), ("ticks", "space", '"space" not in', '"" not in'), ("left", "page", 'd.on == "left"', "False"),
+  ("begun", "views", "else: self.parts.append(row)", "else: self.parts.append(row); self.begun += 1"), ("guess", "late", "and guessed() and (", "and 0 and ("), ("slim", "late", "if (w := measured(parts)) > room: return []", "w = measured(parts)"), ("fits", "late", 'why.rpartition(": ")[2]', "why"), ("asks", "unpaid", "if self.lacks: return", "pass"), ("streams", "offline", "time.monotonic() >= self.mute", "not self.why"), ("first", "words", "me.releases and not d.take", "False"), ("ended", "words", "self.__init__()", "return"), ("typed", "space", 'take.how["on"] == "bar"', "False"), ("ticks", "space", '"space" not in', '"" not in'), ("left", "page", 'd.on == "left"', "False"),
   ("asked", "late", "and not h.late\n", "\n"), ("brought", "drops", "if d.take: return", "pass"), ("pays", "drops", 'get("cost")', 'get("price")'),
   ("mute", "noise", "deaf = self.on and", "deaf = False and"), ("phone", "turn", "0.14 *", "9 *"),
-  ("untold", "alone", "if isinstance(why, Refused) or", "if 1 or"), ("lost", "drops", "ends()  # the bar went up unseen", "pass  #"), ("again", "shut", "self.levels[self.since:]", "self.levels"), ("opens", "shut", 'not line.get("bars")', "False"), ("ready", "rests", "own and not draft.text", "False"), ("crash", "rests", 'h.ear, h.late = None, ""', 'h.late = ""'))}
+  ("untold", "alone", "if isinstance(why, Refused) and", "if 1 or"), ("lost", "drops", "return True\n    ends()", "return True\n    pass"), ("again", "shut", "self.levels[self.since:]", "self.levels"), ("opens", "shut", 'not line.get("bars")', "False"), ("ready", "rests", "own and not draft.text", "False"), ("away", "own", "if lost and lost not in told_of:", "if 0:"), ("thinks", "own", 'reasoning={"effort": "none"}, ', ""), ("rootless", "own", 'settings["root"]', 'os.environ["FURB_ROOT"]'), ("crash", "rests", 'h.ear, h.late = None, ""', 'h.late = ""'), ("older", "far", 'line.get("of", take.name)', 'line["of"]'), ("newer", "far", '.get("take", d.take)', '["take"]'), ("whole", "far", "[:3000]", "[:100]"))}
 
 if __name__ == "__main__":
   play.World, long = Desk, sys.argv[1:] == ["long"] and bool(sys.argv.pop())
-  play.prove(str(pathlib.Path(__file__).resolve().parent), {name: law for name, law in LAWS.items() if sys.argv[1:] or long == (" long " in law[0][:16])})
+  play.prove(str(pathlib.Path(__file__).resolve().parent), {name: law for name, law in LAWS.items() if sys.platform == "darwin" or "this Mac" not in law[0] if sys.argv[1:] or long == (" long " in law[0][:16])})

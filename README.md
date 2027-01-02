@@ -2,6 +2,8 @@
 
 Hold the space bar and speak your message. You can also type /dictate, and you choose the language. It needs an OpenRouter account, or a Mac with Apple silicon.
 
+<img src="window.webp" width="760" alt="The words of somebody who speaks appear in the input: Let each voucher end after a hundred uses and say so in the cart.">
+
 It's a kit for [furb](https://github.com/uael/furb). In a session, type:
 
 ```
@@ -29,4 +31,5 @@ On a Mac with Apple silicon and macOS 14 or newer, open `/config` and turn on `O
 - What you say is written in English, whatever you speak, until you choose another language.
 - macOS asks once whether your terminal may use the microphone. Linux needs `parec`, `pw-record` or `arecord`.
 - OpenRouter gets the sound, the end of the conversation and names from your project.
+- A model that another computer of yours lends, as `windows-pc/NAME` in `/config`, costs nothing. List OpenRouter behind it, after a comma, for the times when that computer is off.
 - The sound stays on your machine for 7 days, in `~/.furb/home/dictation`.

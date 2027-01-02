@@ -1,24 +1,48 @@
-"""dictation: he holds the space bar and speaks, and his words stand in the input. hear.py beside this window hears and writes them, and here stands only where they go."""
+"""dictation: he holds the space bar and speaks, and his words stand in the input. hear.py hears and writes them, here stands where they go."""
 draft = state("draft")
-d = state("dictation", take="", on="", n=0, sent=0, lo=0, had="", rest="", sends=0, gone=None, let=0, typed=0, wrote="", fix=None, more=[])  # on: bar (or a space), held or left. sends: when he pressed enter, for words still being written. let: when he let go. typed: when he last wrote here. wrote: all since his last message. fix: [word, what was heard, until when furb offers it]. more: [take, n] of each waiting file
-h = types.SimpleNamespace(ear=None, key=None, line={}, bars=[], held=me.now + 5, tried=0.0, view="", text="", late="")  # late: words that wait in the foot. held: when the bar came last, or later in a window that begins while he holds it
+d = state("dictation", take="", on="", n=0, sent=0, lo=0, had="", rest="", sends=0, laid=[], let=0, typed=0, wrote="", fix=None, more=[])  # on: bar (or a space), held or left. sends, let, typed: when he pressed enter, let go and wrote here last. wrote: all since his last message. fix: [word, what was heard, until when furb offers it]. more: [take, n] of each waiting file. laid: of each dropped or failed one
+h = types.SimpleNamespace(ear=None, key=None, line={}, bars=[], held=me.now + 5, tried=0.0, view="", text="", late="", rec=None, at="")  # late: words that wait in the foot. held: when the bar came last, or later in a window that begins while he holds it
 
 def key_(): return next((one.get("key") for one in setting("kits.providers.accounts") or [] if one.get("of", one["name"]) == "openrouter"), None) or {"env": "OPENROUTER_API_KEY"}
+def away():
+  try: return me.at or in_view().get("at") or ""
+  except NameError: return me.at  # the window of furb 0.5.0 knows no session of another computer
+def records(code):
+  """The recorder here, for a session of another machine. One per take, it keeps all its sound: what a link drops is sent again, in parts since furb drops a line over 16 MB."""
+  rec = mine()
+  if not rec: rec = types.SimpleNamespace(take=d.take, sound=[])
+  def took(line):
+    if line: rec.sound.append(line["sound"])
+    else: rec.why = rec.program.why
+    if h.ear: h.ear.say(of=rec.take, **{"sound": [line["sound"]]} if line else {"silent": rec.why})
+  rec.why, rec.program, h.rec = None, Program("", took, "python3", "-c", code, "-"), rec
+def mine(): return h.rec if h.rec and h.rec.take == d.take else None
 def follows(**more):
   """Tell hear.py which take this view has now."""
-  if not h.ear: h.ear = Program("hear.py", heard, json.dumps(settings)); h.ear.stands = True
+  rec = None if h.ear else mine()
+  if not h.ear:
+    h.at = away(); h.ear = Program("hear.py", heard, json.dumps({**settings, "root": me.root, "far": bool(h.at)})); h.ear.stands = True
+    if rec: more["sound"] = rec.sound[:3000]
+  if h.rec and h.rec.why is None and not d.on: h.rec.program.end()
   h.key, h.tried, h.text = key_(), me.now, draft.text
   said = [[one.who[:1] == "@", one.text[-2000:]] for one in view.talk.log[-40:] if isinstance(one, Said)]
   h.ear.say(take=d.take, n=d.n, on=d.on, folder=view.talk.state.get("cwd") or me.folder, said=said, key=h.key, **more)
+  if rec:
+    for n in range(3000, len(rec.sound), 3000): h.ear.say(of=rec.take, sound=rec.sound[n:n + 3000])
+    if rec.why is not None: h.ear.say(of=rec.take, silent=rec.why)
 def heard(line):
   if line is None:
     if d.take: notice(f"dictation begins again: {h.ear.why}", "warn"); again(1)
     h.ear, h.late = None, ""
+    return
+  if "ear" in line:
+    if d.on and line.get("take", d.take) == d.take and not (mine() and mine().why is None): records(line["ear"])
   elif line["take"] == d.take:
     h.line, new, rest = line, line["new"], line["rest"]
-    if h.late or not (d.on or d.sends) and d.typed > d.let and me.now - d.let > 3 and len(new + rest) > 1.5 * len(d.rest) * draft.text.startswith(d.rest, d.lo): h.late += joins(h.late, new) + new  # he writes on, and nothing pushes itself in there
+    if h.late or not (d.on or d.sends) and d.typed > d.let and me.now - d.let > 3 and len(new + rest) > 1.5 * len(d.rest) * draft.text.startswith(d.rest, d.lo): h.late += joins(h.late, new) + new
     else: puts(new, rest); d.n = line["n"]
-    if h.late: return
+    if h.late and not line["lacks"]: return
+    h.late = ""
     if d.sends and (line["mark"] or line["over"]):
       d.sends, d.sent, d.had = 0, d.n, ""
       his(next(does for name, _, does in one("Input").keys() if name == "enter"))
@@ -33,7 +57,7 @@ def closes(line):
     if d.more: dictate("back")
   elif line["lacks"]:
     lays(d.n)
-    if "/" in d.gone[0]: d.more[:0] = [d.gone]
+    if "/" in d.laid[-1][0]: d.more[:0] = [d.laid.pop()]
     notice(line["why"] + ". What you said is kept, and /dictate back writes it then", "warn", 30)
 
 # Where the words go: exact ones stand for good in front of the guess, which goes with the next line.
@@ -73,7 +97,7 @@ def begins(how):
   if how != "bar" and not me.notes.get("dictation.used"): send("note", name="dictation.used", value=True)
   follows()
 def ends(): d.take, d.on, d.let = d.take * (d.on != "bar"), "", me.now; follows()
-def lays(n): d.gone, d.take, d.on, d.sends = [d.take, n], "", "", 0; follows()
+def lays(n): d.laid += [[d.take, n]]; d.take, d.on, d.sends = "", "", 0; follows()
 def drops():
   """What he said since his last message goes, and stays for /dictate back."""
   if guessed(): puts("", "")
@@ -91,7 +115,7 @@ def _(name, said="", *_):
   if name == "ctrl+space": dictate(); return True
   if d.on == "held":
     if bar: h.held = me.now; return True
-    ends()  # the bar went up unseen
+    ends()
   if h.late and own and name == "enter" and guessed() and (lands() or h.line["over"]): return
   if d.take and own and name == "enter" and not h.late:
     if not d.sends or me.now - d.sends < 1: d.sends = d.sends or me.now; follows(mark=True); return True
@@ -115,7 +139,8 @@ def _(name, *_):
 def _(id, *_):
   if h.view and d.on: ends()
   h.view, h.late = id, ""
-  if h.ear or d.take: follows()
+  if h.ear and h.at != away(): h.ear.end()  # it runs on the machine of the session
+  elif h.ear or d.take: follows()
 
 @command
 def dictate(words: "dictation" = ""):
@@ -128,18 +153,16 @@ def dictate(words: "dictation" = ""):
     words = "back"
   if ":" in words: return teaches(*words.partition(":")[::2])
   if words != "back": return notice(f"/dictate doesn't know “{words}”. It takes back, language, or a word to learn, such as kubectl: cubectl", "warn", 12)
-  if d.more: d.gone = d.more.pop(0)
-  if not d.gone: return notice("nothing was dropped here", "warn")
-  takes(*d.gone)
-  d.gone = None
+  if d.more: d.laid += [d.more.pop(0)]
+  if not d.laid: return notice("nothing was dropped here", "warn")
+  takes(*d.laid.pop())
   follows()
 completes("dictation")(lambda word: [["back", "the words that you dropped"], ["language", "the language in which your words stand"], ["kubectl:", "and what is heard in its place"]])
 press("dictate", tip="click to begin or end it")(lambda _: dictate())
 
 AS_SPOKEN, TONGUES = "as you speak", "English French German Spanish Italian Portuguese Dutch Polish Japanese Chinese".split()
 class Tongues(Sheet):
-  """What he says right now is written in the one that he takes."""
-  title, over, hint, behind = "Write your words in", True, "Type to find, or name another language", ""  # behind: the view that was open before
+  title, over, hint, behind = "Write your words in", True, "Type to find, or name another language", ""
   def rows(self):
     now_ = settings["language"] or AS_SPOKEN
     return [item(one, one, ("current", "accent") if one == now_ else "", [("enter", "write in it" if one != AS_SPOKEN else "write as you speak", lambda one=one: speaks(one))]) for one in dict.fromkeys([*TONGUES, now_, AS_SPOKEN])]
@@ -159,7 +182,7 @@ def _(_):
 
 @on("says")
 def _(said, *_):
-  """He mended a word that he had dictated, so furb offers to write it like that from now on."""
+  """Offers to write a word that he mended like that from now on."""
   if said[:1] == "/": return
   parts = lambda text: [word.strip(".,;:!?()\"'“”«»") for word in text.split()[:1000]]
   near = lambda *two: difflib.SequenceMatcher(None, *(one.lower().replace(" ", "") for one in two)).ratio() >= 0.6
@@ -168,7 +191,6 @@ def _(said, *_):
     form, term = " ".join(old[i:j]), " ".join(new[k:l])
     if does == "replace" and j - i <= 3 and l - k <= 2 and near(form, term) and (form.lower() != term.lower() or term[1:] != term[1:].lower()): d.fix = [term, form, me.now + 30]
 def teaches(term, form=""):
-  """Write a word his way from now on, wherever that is heard."""
   term, d.fix, old = term.strip(), None, {one.partition(":")[0].strip(): one for one in settings["words"]}
   forms = [*dict.fromkeys(one.strip() for one in f"{old.get(term, '').partition(':')[2]},{form}".split(",") if one.strip())]
   send("set", name="kits.dictation.words", value=[*{**old, term: ": ".join([term, *[", ".join(forms)] * bool(forms)])}.values()], place="person")
@@ -200,19 +222,36 @@ def _(below):
   if d.take: again(0.5)
   if not d.take or d.on == "bar": return below()
   if (not h.ear or h.key != key_()) and me.now - h.tried > 1: follows()
-  line, tongue, drops_ = h.line, settings["language"], text(" ", ("esc", "dim"), (" drops it", "faint"), w=15, on="key esc")
-  opens = d.on and not line.get("bars")  # so what he says is lost
-  dot, why = ("○", "dim") if opens else ("●", "bad"), line.get("why") or "wait for the red dot: the microphone opens" * bool(opens and me.now - h.tried > 0.4)
+  line, tongue = h.line, settings["language"]
+  opens = d.on and not line.get("bars")
+  why = "" if h.late else line.get("why") or "the microphone opens: wait for red ●" * bool(opens and me.now - h.tried > 0.4)
   v = holder()
   if v.floats and v.was: v = one(v.was)
-  said = (d.had + d.rest).replace("\n", " ") * (v.room and not v.writes)  # what stands in the place of the input hides it
-  slim, wide = said and me.width < 64, me.width - 2 * max(2, edge())
-  if h.late: return row(text("  … ", (tail(h.late, wide - 40), "dim"), grow=True, cut=True), text((keyed("ctrl+space"), ""), (" puts it in", "faint"), w=19, on="dictate"), drops_)
-  last = lambda used: text((why or tail(said, wide - used), "warn" if why else "dim"), grow=True, cut=True)
-  bars = 9 * (not said or me.width > 80)
-  waits_ = me.now - (d.let or me.now)
-  if not d.on or why: return row(text("  ", *([dot] if d.on else shine("…" if slim else "writing what you said")), (f"  {seconds(int(waits_))}" if waits_ >= 3 and not (d.on or slim) else "", "faint"), "  ", w=5 if d.on or slim else 32), last(21 if slim else 48), drops_)
-  end = text(*[("let go", ""), (" to end", "faint")] if d.on == "held" else [(keyed("ctrl+space"), ""), (" ends", "faint")], w=17, on="dictate")
-  return row(text("  ", dot, "  {}:{:02}  ".format(*divmod(line.get("long", 0), 60)), (line.get("bars", "").rjust(8, "▁")[:bars], "bad"), w=11 + bars, on="dictate"), *[text((f"in {tongue}" if tongue else "as you speak", "dim"), w=14, on="tongue")] * (me.width > 69), last(67 if bars else 27 if slim else 41), *[end] * bool(bars), drops_)
+  said = h.late or (d.had + d.rest).replace("\n", " ") * (v.room and not v.writes)
+  wide = me.width - 2 * max(2, edge())
+  least = min(measured([(why or said, "")]), max(14, wide - 26) if why else 14)
+  room = wide - least
+  def fits(*parts, **on):
+    """A cell that has room. What is asked first stays longest."""
+    nonlocal room
+    if (w := measured(parts)) > room: return []
+    room -= w
+    return [text(*parts, w=w, **on)]
+  left, end = [], []
+  if h.late: left, end = fits(("  … ", "")), fits((" ", ""), (keyed("ctrl+space"), ""), (" puts it in  ", "faint"), on="dictate")
+  elif d.on:
+    left = fits(("  ", ""), ("○", "dim") if opens else ("●", "bad"), ("  ", ""), on="dictate")
+    end = fits((" ", ""), *[("let go", ""), (" to end ", "faint")] if d.on == "held" else [(keyed("ctrl+space"), ""), (" ends ", "faint")], on="dictate")
+  drops_ = fits(("esc", "dim"), (" drops it", "faint"), on="key esc") or fits(("esc", "dim"), on="key esc")
+  if d.on:
+    left += fits(("{}:{:02}  ".format(*divmod(line.get("long", 0), 60)), ""), on="dictate")
+    tongue = fits((f"in {tongue}  " if tongue else "as you speak  ", "dim"), on="tongue")
+    left += fits((line.get("bars", "").rjust(8, "▁")[2 - room:] + "  ", "bad"), on="dictate") + tongue
+  elif not h.late:
+    waits_ = me.now - (d.let or me.now)
+    for what in ("writing what you said", "…")[bool(why):]: left = left or fits(("  ", ""), *shine(what), (f"  {seconds(int(waits_))}" * (waits_ >= 3 and not why) + "  ", "faint"))
+  room += least
+  why = next((one for one in (why, why.rpartition(": ")[2]) if measured([(one, "")]) <= room), re.sub(r"\w+ refuses \(\d+\): ", "", why))
+  return row(*left, text((why or tail(said, room), "warn" if why else "dim"), grow=True, cut=True), *end, *drops_)
 
 if d.take or me.notes.get("dictation.used"): follows()
